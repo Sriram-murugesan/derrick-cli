@@ -13,6 +13,10 @@ MODEL_LIBRARIES = {"openai", "ollama", "groq", "anthropic"}
 # Untrusted text must stay out of system messages, and tools can't run without a context.
 CREATED_ONLY_BY = {"SystemMessage": "instructions", "ToolContext": "execution"}
 CONTRACTS_MAY_IMPORT = sys.stdlib_module_names | {"pydantic"}
+# Plans are only proposals, so planning can't run tools, call models or decide permissions.
+MUST_NOT_IMPORT = {
+    "planning": {"execution", "host", "permissions", "providers", "runtime", "tools"},
+}
 
 
 def imported_names(source: str, package: str) -> Iterator[str]:
@@ -66,6 +70,8 @@ def find_violations(root: Path) -> list[str]:
                 violations.append(f"{relative}: import a specific module, not derrick_engine")
             elif parts[1] != module:
                 dependencies.setdefault(module, set()).add(parts[1])
+                if parts[1] in MUST_NOT_IMPORT.get(module, ()):
+                    violations.append(f"{relative}: {module} may not import {name}")
                 if module == "contracts":
                     violations.append(f"{relative}: contracts may not import {name}")
                 if len(parts) > 2:
@@ -100,6 +106,11 @@ def test_engine_follows_dependency_rules() -> None:
         ({"runtime/a.py": "ToolContext(x, y)"}, "only execution may create"),
         ({"runtime/a.py": "import openai"}, "only providers may import openai"),
         ({"runtime/a.py": "import derrick_engine"}, "import a specific module"),
+        (
+            {"planning/a.py": "from derrick_engine.permissions import x"},
+            "planning may not import derrick_engine.permissions",
+        ),
+        ({"planning/a.py": "from derrick_engine import tools"}, "planning may not import"),
         (
             {
                 "runtime/a.py": "from derrick_engine.tools import x",

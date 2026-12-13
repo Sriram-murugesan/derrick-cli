@@ -7,6 +7,7 @@ from derrick_engine.sandbox.scan import Identity
 from derrick_engine.sandbox.secrets import (
     REMOVED,
     SECRET_PATTERNS,
+    is_secret_path,
     is_sensitive_path,
     remember_secrets,
     remove_secrets,
@@ -26,6 +27,7 @@ __all__ = [
     "Workspace",
     "WorkspaceError",
     "find_hidden",
+    "is_secret_path",
     "is_sensitive_path",
     "remember_secrets",
     "remove_secrets",

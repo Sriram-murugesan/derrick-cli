@@ -47,6 +47,7 @@ Each is a package in `derrick_engine`.
 | `storage` | The database and audit log | What the data means |
 | `host` | Putting the engine together for an interface | Anything else |
 | `events` | Delivering events to interfaces | Event types, which are contracts |
+| `planning` | Checking a proposed plan, rating each step's risk, when a draft expires | Running plans, or asking a model |
 
 ### Dependency rules
 
@@ -59,6 +60,8 @@ Each is a package in `derrick_engine`.
 6. Only `execution` creates a `ToolContext`, so nothing else can run a tool.
 7. Interfaces start the engine with `host.open_engine`, and never import `execution`, `permissions`,
    `providers` or `tools`.
+8. `planning` never imports `execution`, `host`, `permissions`, `providers`, `runtime` or `tools`:
+   it only checks plans and can't run anything.
 
 `tests/unit/test_architecture.py` enforces these. Also, the engine never prints: in the
 native host, stdout carries the protocol. Ruff enforces that.
@@ -304,6 +307,8 @@ In `derrick_engine.contracts`. Unknown fields are rejected, and objects are immu
 | `AgentCommand` | Request from an interface | Cannot claim an origin |
 | `ToolExecutor` | Runs tools for the runtime | Implemented by `ExecutionManager` |
 | `ExecutionResult` | A tool's outcome | Output is always marked untrusted |
+| `PlanDraft` | A plan as a model proposes it | Paths must stay inside the project and out of `.git` |
+| `Plan` | A checked plan and its status | Illegal status changes raise an error. Approval never grants permissions, and is refused while a question blocks it |
 
 The interface for individual tools is `derrick_engine.tools.Tool`.
 

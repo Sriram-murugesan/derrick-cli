@@ -277,6 +277,17 @@ failed on any task longer than a few steps. Now a limit per day counts as used u
 or second never does, and words like "billing" count only outside links. When there is no
 `Retry-After` header, the wait the message gives ("try again in 4.37s") is used.
 
+## 063: A plan is a proposal that Derrick checks for itself
+For Derrick 2.0, a model can propose a plan: requirements, how to tell they are met, and steps with
+the files they change. Derrick doesn't trust it. It checks every link, the order of the steps and
+each file against the project, all without a model, so the same plan always gets the same answer,
+and it lists every problem at once so the model can fix them together. Derrick rates each step's
+risk itself, from what the step does (deleting files, touching secrets, build or deployment files,
+uncommitted changes, many files). The model's own estimate can raise that rating but never lower it.
+Secrets are removed from a plan before it is kept. A plan may be kept as a draft before anyone
+approves it, and a draft nobody approves expires exactly seven days after it was made. Approving a
+plan never grants any permission: every step still goes through the permission manager.
+
 ## Open questions
 
 - **Ollama's `truncate` and `shift` options** should make prompts that are too long fail instead
