@@ -7,6 +7,12 @@ same version.
 
 ## Unreleased
 
+### Fixed
+
+- A provider's limit per minute, such as Groq's on its free plan, was taken for credits that are
+  used up, so tasks stopped with the wrong advice. Derrick now waits as long as the provider says,
+  then carries on. Limits per day are still reported as used up.
+
 ## 1.0.0rc1 - 2026-12-12
 
 The first public release, as a release candidate.

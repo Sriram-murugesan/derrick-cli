@@ -270,6 +270,13 @@ No token can leak, and PyPI accepts uploads only from this workflow and environm
 on `main`, where CI must pass, and must match both versions. TestPyPI comes first, and PyPI waits
 for the maintainer's approval. The workflow uses `uv publish` rather than another action.
 
+## 062: A limit per minute is never taken for a used-up allowance
+Groq's message for a limit per minute ends with a link to its billing page. The word "billing" made
+1.0.0rc1 treat a wait of a few seconds as an allowance used up, and give up at once, so free plans
+failed on any task longer than a few steps. Now a limit per day counts as used up, a limit per minute
+or second never does, and words like "billing" count only outside links. When there is no
+`Retry-After` header, the wait the message gives ("try again in 4.37s") is used.
+
 ## Open questions
 
 - **Ollama's `truncate` and `shift` options** should make prompts that are too long fail instead

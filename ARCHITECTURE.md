@@ -279,8 +279,8 @@ Config can correct any of these for a model. Adapters turn every failure into a
 | Kind | From | Retried |
 |---|---|---|
 | Authentication | 401, 403, no key | No |
-| Quota used up | 402, or 429 whose message mentions quota, credits, billing or a daily limit | No |
-| Rate limited | Other 429s | Yes, waiting longer |
+| Quota used up | 402, or 429 whose message mentions a daily limit, or quota, credits or billing outside a link, but no limit per minute or second | No |
+| Rate limited | Other 429s | Yes, as long as `Retry-After`, or the message's "try again in…", says, if that's within `max_delay_seconds`; otherwise waiting longer each time |
 | Model not found | 404 or 400 whose message says the model doesn't exist | No |
 | Context too long | 413, or a message saying so | The runtime shortens the conversation |
 | Timeout, unavailable | 408, 5xx, connection failures including TLS | Yes |

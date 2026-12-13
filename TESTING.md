@@ -70,7 +70,8 @@ Exit codes are those of `derrick run`: 0 done, 1 failed, 2 wrong usage, 3 someth
 | Missing settings or key | none | Says what to do | — | 1 | No | — | `test_problems_have_exit_codes` |
 | Provider refuses the key | 401 | Says how to check keys | — | 1 | No | — | `test_problems_have_exit_codes` |
 | Provider down | 503 | Says to try later | — | 1 | Yes, 5 times | — | `test_problems_have_exit_codes` |
-| Quota used up, unknown model | 402, 404 | Says what to do | — | 1 | No | — | `TestRun.test_provider_problems_say_what_to_do` |
+| Quota used up, unknown model | 402, 404, a limit per day | Says what to do | — | 1 | No | — | `TestRun.test_provider_problems_say_what_to_do` |
+| Limit per minute | 429, "try again in 10ms" | Waits as told, then carries on | — | 0 | Yes | Tools already run aren't run again | `TestRun.test_minute_limit_is_waited_for`, `test_rate_limit_after_tools_does_not_run_them_again` |
 | Without permission | a command, without `--allow run_command` | Not run; says how to allow it | `--yes` never covers commands, memory, secrets, or what can't be undone | 3 | No | — | `TestAutomationUser`, `TestRun` |
 | With permission | `--allow run_command` | Runs, in the sandbox | — | 0 | — | Undo possible | `TestAutomationUser` |
 | Wrong usage | unknown option, empty prompt, unknown tool | Says what's wrong | — | 2 or 1 | No | — | `test_problems_have_exit_codes`, `TestRun.test_mistakes` |

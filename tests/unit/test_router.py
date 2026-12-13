@@ -228,3 +228,120 @@ class TestErrors:
 def test_too_long(status: int, detail: object, too_long: bool) -> None:
     kind = status_error("p", status, detail).kind
     assert (kind is ProviderErrorKind.CONTEXT_TOO_LONG) is too_long
+
+
+# Real messages, with the organization replaced. A limit per minute ends with a link to Groq's
+# billing page, which must not make it look like an allowance that is used up.
+GROQ_TPM = (
+    "Rate limit reached for model `openai/gpt-oss-20b` in organization `org_test` service tier "
+    "`on_demand` on tokens per minute (TPM): Limit 8000, Used 6983, Requested 1600. Please try "
+    "again in 4.3725s. Need more tokens? Upgrade to Dev Tier today at "
+    "https://console.groq.com/settings/billing"
+)
+GROQ_RPM = (
+    "Rate limit reached for model `llama-3.1-8b-instant` in organization `org_test` service tier "
+    "`on_demand` on requests per minute (RPM): Limit 30, Used 30, Requested 1. Please try again "
+    "in 2s. Need more requests? Upgrade to Dev Tier today at https://console.groq.com/settings/billing"
+)
+GROQ_TPD = (
+    "Rate limit reached for model `openai/gpt-oss-20b` in organization `org_test` service tier "
+    "`on_demand` on tokens per day (TPD): Limit 200000, Used 199500, Requested 1600. Please try "
+    "again in 11m31.2s. Need more tokens? Upgrade to Dev Tier today at "
+    "https://console.groq.com/settings/billing"
+)
+GROQ_RPD = (
+    "Rate limit reached for model `openai/gpt-oss-20b` in organization `org_test` service tier "
+    "`on_demand` on requests per day (RPD): Limit 1000, Used 1000, Requested 1. Please try again "
+    "in 1m26.4s."
+)
+OPENAI_TPM = (
+    "Rate limit reached for gpt-4o in organization org-test on tokens per min (TPM): Limit 30000, "
+    "Used 29500, Requested 900. Please try again in 800ms. Visit "
+    "https://platform.openai.com/account/rate-limits to learn more."
+)
+OPENAI_QUOTA = (
+    "You exceeded your current quota, please check your plan and billing details. For more "
+    "information on this error, read the docs: "
+    "https://platform.openai.com/docs/guides/error-codes/api-errors."
+)
+
+
+class TestRateLimitOrQuota:
+    """A 429 is either a short wait, which is retried, or a used-up allowance, which isn't."""
+
+    @pytest.mark.parametrize(
+        ("detail", "kind"),
+        [
+            (GROQ_TPM, ProviderErrorKind.RATE_LIMITED),
+            (GROQ_RPM, ProviderErrorKind.RATE_LIMITED),
+            (OPENAI_TPM, ProviderErrorKind.RATE_LIMITED),
+            ("Rate limit exceeded: free-models-per-min.", ProviderErrorKind.RATE_LIMITED),
+            ("Too many requests per second", ProviderErrorKind.RATE_LIMITED),
+            ("Too many requests, slow down", ProviderErrorKind.RATE_LIMITED),
+            ("See https://example.com/billing/limits", ProviderErrorKind.RATE_LIMITED),
+            (None, ProviderErrorKind.RATE_LIMITED),
+            ({"not": "text"}, ProviderErrorKind.RATE_LIMITED),
+            (GROQ_TPD, ProviderErrorKind.QUOTA_EXHAUSTED),
+            (GROQ_RPD, ProviderErrorKind.QUOTA_EXHAUSTED),
+            (OPENAI_QUOTA, ProviderErrorKind.QUOTA_EXHAUSTED),
+            ("Rate limit exceeded: free-models-per-day", ProviderErrorKind.QUOTA_EXHAUSTED),
+            ("Daily limit reached", ProviderErrorKind.QUOTA_EXHAUSTED),
+            ("Insufficient credits", ProviderErrorKind.QUOTA_EXHAUSTED),
+            ("Payment required to continue", ProviderErrorKind.QUOTA_EXHAUSTED),
+        ],
+    )
+    def test_kind(self, detail: object, kind: ProviderErrorKind) -> None:
+        error = status_error("groq", 429, detail)
+        assert error.kind is kind
+        assert error.retryable is (kind is ProviderErrorKind.RATE_LIMITED)
+
+    @pytest.mark.parametrize("detail", ["slow down", GROQ_TPM, None])
+    def test_402_is_always_used_up(self, detail: object) -> None:
+        assert status_error("p", 402, detail).kind is ProviderErrorKind.QUOTA_EXHAUSTED
+
+    @pytest.mark.parametrize(
+        ("detail", "seconds"),
+        [
+            (GROQ_TPM, 4.3725),
+            (GROQ_RPM, 2.0),
+            (OPENAI_TPM, 0.8),
+            ("Please try again in 1m30.5s.", 90.5),
+            ("Please try again in 1h2m3s", 3723.0),
+            ("Please TRY AGAIN IN 0s", 0.0),
+            ("try again in a moment", None),
+            ("try again later", None),
+            ("slow down", None),
+        ],
+    )
+    def test_wait_from_the_message(self, detail: str, seconds: float | None) -> None:
+        assert status_error("groq", 429, detail).retry_after_seconds == pytest.approx(seconds)
+
+    def test_header_is_preferred_to_the_message(self) -> None:
+        assert status_error("groq", 429, GROQ_TPM, retry_after="7").retry_after_seconds == 7
+
+    def test_wait_in_a_used_up_message_is_ignored(self) -> None:
+        """Tomorrow is too long to wait, and retrying wouldn't help."""
+        assert status_error("groq", 429, GROQ_TPD).retry_after_seconds is None
+
+    def test_other_statuses_ignore_the_message(self) -> None:
+        assert status_error("p", 503, "Please try again in 2s").retry_after_seconds is None
+
+    async def test_groq_minute_limit_is_retried_after_the_wait(self) -> None:
+        harness = Harness([status_error("groq", 429, GROQ_TPM)], [DONE])
+        assert await harness.run() == [DONE]
+        assert harness.delays == [pytest.approx(4.3725)]
+
+    async def test_groq_day_limit_is_not_retried(self) -> None:
+        harness = Harness([status_error("groq", 429, GROQ_TPD)], [DONE])
+        with pytest.raises(ProviderError) as caught:
+            await harness.run()
+        assert caught.value.kind is ProviderErrorKind.QUOTA_EXHAUSTED
+        assert harness.provider.calls == 1
+        assert harness.delays == []
+
+    async def test_a_wait_longer_than_allowed_is_not_retried(self) -> None:
+        harness = Harness([status_error("groq", 429, "Please try again in 2m")], [DONE])
+        with pytest.raises(ProviderError) as caught:
+            await harness.run()
+        assert caught.value.retry_after_seconds == 120
+        assert harness.provider.calls == 1
