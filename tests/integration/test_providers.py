@@ -384,6 +384,38 @@ class TestHostedProviders:
         groq.reply(Reply(to_json(body), status=400))
         assert (await groq.fail()).kind is K.INVALID_RESPONSE
 
+    @staticmethod
+    def groq_limit(per: str, wait: str) -> Reply:
+        """Groq's own response to a rate limit, with the organization replaced."""
+        message = (
+            "Rate limit reached for model `openai/gpt-oss-20b` in organization `org_test` "
+            f"service tier `on_demand` on {per}: Limit 8000, Used 6983, Requested 1600. "
+            f"Please try again in {wait}. Need more tokens? Upgrade to Dev Tier today at "
+            "https://console.groq.com/settings/billing"
+        )
+        error = {"message": message, "type": "tokens", "code": "rate_limit_exceeded"}
+        return Reply(to_json({"error": error}), status=429)
+
+    async def test_minute_limit_is_waited_for_then_retried(self, groq: Setup) -> None:
+        """It was taken for a used-up allowance, because of the link to the billing page."""
+        groq.reply(self.groq_limit("tokens per minute (TPM)", "10ms"), groq.dialect.text("ok"))
+        _, response = await groq.run(attempts=3)
+        assert response.text == "ok"
+        assert len(groq.sent) == 2
+
+    async def test_retry_after_header_is_preferred(self, groq: Setup) -> None:
+        limit = self.groq_limit("tokens per minute (TPM)", "4.3725s")
+        limit.headers["retry-after"] = "0"
+        groq.reply(limit, groq.dialect.text("ok"))
+        _, response = await groq.run(attempts=2)
+        assert response.text == "ok"
+
+    async def test_day_limit_is_not_retried(self, groq: Setup) -> None:
+        groq.reply(self.groq_limit("tokens per day (TPD)", "11m31.2s"))
+        error = await groq.fail(attempts=5)
+        assert error.kind is K.QUOTA_EXHAUSTED
+        assert len(groq.sent) == 1
+
     async def test_groq_does_not_stream_structured_output(self, groq: Setup) -> None:
         choice = {"message": {"content": "{}"}, "finish_reason": "stop"}
         groq.reply(Reply(to_json({"choices": [choice]})))

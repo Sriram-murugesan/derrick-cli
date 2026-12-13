@@ -11,9 +11,20 @@ from derrick_engine.contracts import ProviderError, ProviderErrorKind
 _MAX_DETAIL = 300
 # Providers report these in different ways, so their messages are the only guide. Only used to
 # decide what kind of error it is, never shown unless it is safe.
-_QUOTA = re.compile(
-    r"quota|insufficient|credits?\b|billing|payment|per[- ]day|daily|exceeded your", re.IGNORECASE
+#
+# A 429 means either "wait a moment" or "your allowance is used up". A limit per day is used up
+# until tomorrow. A limit per minute or second passes soon, even if the message also says how to
+# pay for more: Groq's ends with a link to its billing page.
+_PER_DAY = re.compile(r"per[- ]?day|daily|\b[TR]PD\b", re.IGNORECASE)
+_PER_MOMENT = re.compile(
+    r"per[- ]?min(ute)?\b|per[- ]?sec(ond)?\b|\b[TR]P[MS]\b|try again in", re.IGNORECASE
 )
+_QUOTA = re.compile(r"quota|insufficient|credits?\b|billing|payment|exceeded your", re.IGNORECASE)
+_LINK = re.compile(r"https?://\S+", re.IGNORECASE)
+# "Please try again in 4.3725s", "in 1m30.5s" or "in 250ms", as Groq and OpenAI write it.
+_TRY_AGAIN = re.compile(r"try again in ((?:\d+(?:\.\d+)?(?:ms|h|m|s))+)", re.IGNORECASE)
+_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)", re.IGNORECASE)
+_SECONDS = {"ms": 0.001, "s": 1, "m": 60, "h": 3600}
 _NO_MODEL = re.compile(
     r"model\b.*\b(not found|does not exist|doesn't exist|not (a )?valid|unknown|no longer)"
     r"|(no such|unknown|invalid) model|not a valid model",
@@ -39,14 +50,17 @@ def status_error(
     `detail` is the provider's own message, which is untrusted.
     """
     text = detail if isinstance(detail, str) else ""
+    wait = parse_retry_after(retry_after)
     if status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
         kind = ProviderErrorKind.AUTHENTICATION
     elif status == HTTPStatus.PAYMENT_REQUIRED or (
-        status == HTTPStatus.TOO_MANY_REQUESTS and _QUOTA.search(text)
+        status == HTTPStatus.TOO_MANY_REQUESTS and _is_used_up(text)
     ):
         kind = ProviderErrorKind.QUOTA_EXHAUSTED
     elif status == HTTPStatus.TOO_MANY_REQUESTS:
         kind = ProviderErrorKind.RATE_LIMITED
+        if wait is None:
+            wait = _wait_in_message(text)
     elif status in (HTTPStatus.NOT_FOUND, HTTPStatus.BAD_REQUEST) and _NO_MODEL.search(text):
         kind = ProviderErrorKind.MODEL_NOT_FOUND
     elif status in (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.GATEWAY_TIMEOUT):
@@ -64,7 +78,25 @@ def status_error(
     # Providers tend to repeat part of a rejected key, which `clean` cannot recognize.
     if status != HTTPStatus.UNAUTHORIZED and (text := clean(detail, secret)):
         message += f": {text}"
-    return ProviderError(kind, message, retry_after_seconds=parse_retry_after(retry_after))
+    return ProviderError(kind, message, retry_after_seconds=wait)
+
+
+def _is_used_up(text: str) -> bool:
+    """Whether a 429's message says the allowance is used up, rather than to wait a moment."""
+    if _PER_DAY.search(text):
+        return True
+    if _PER_MOMENT.search(text):
+        return False
+    return bool(_QUOTA.search(_LINK.sub("", text)))
+
+
+def _wait_in_message(text: str) -> float | None:
+    """How long a message such as "Please try again in 1m30.5s" says to wait."""
+    found = _TRY_AGAIN.search(text)
+    if found is None:
+        return None
+    parts = _DURATION_PART.findall(found[1])
+    return sum(float(number) * _SECONDS[unit.lower()] for number, unit in parts)
 
 
 def clean(detail: object, secret: str | None = None) -> str:

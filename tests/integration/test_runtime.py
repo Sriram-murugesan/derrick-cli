@@ -51,6 +51,7 @@ from derrick_engine.contracts import (
     ToolMessage,
 )
 from derrick_engine.providers import ModelRouter
+from derrick_engine.providers.errors import status_error
 from derrick_engine.runtime import AgentRuntime, CommandError
 
 pytestmark = pytest.mark.anyio
@@ -475,6 +476,27 @@ class TestLimitsAndFailures:
         events = await Harness(tmp_path, error).run()
         assert failure(events) is FailureReason.PROVIDER_ERROR
         assert "it is down" in str(events[-1])
+
+    async def test_rate_limit_after_tools_does_not_run_them_again(self, tmp_path: Path) -> None:
+        """The router retries the model call, never the steps before it."""
+        limit = status_error("groq", 429, "on tokens per minute (TPM). Please try again in 0s")
+        harness = Harness(tmp_path, calls("ok"), limit, says("done"), attempts=3)
+        events = await harness.run()
+        assert isinstance(events[-1], TaskCompleted)
+        assert harness.tools.ran == ["ok"]
+        assert len(harness.model.requests) == 3
+        last = harness.model.requests[-1].messages
+        assert [m.role for m in last].count("tool") == 1
+
+    async def test_used_up_allowance_after_tools_ends_the_task(self, tmp_path: Path) -> None:
+        limit = status_error("groq", 429, "on tokens per day (TPD). Please try again in 11m31s")
+        harness = Harness(tmp_path, calls("ok"), limit, says("never"), attempts=5)
+        events = await harness.run()
+        assert failure(events) is FailureReason.PROVIDER_ERROR
+        assert isinstance(events[-1], TaskFailed)
+        assert events[-1].provider_error is ProviderErrorKind.QUOTA_EXHAUSTED
+        assert harness.tools.ran == ["ok"]
+        assert len(harness.model.requests) == 2
 
     @pytest.mark.parametrize(
         "mistake", [ProviderError(ProviderErrorKind.INVALID_RESPONSE, "gibberish"), says("  ")]

@@ -480,6 +480,12 @@ class TestRun:
         [
             (402, "Insufficient credits", "credits or allowance are used up"),
             (429, "You exceeded your current quota", "credits or allowance are used up"),
+            (
+                429,
+                "Rate limit reached for model `m` on tokens per day (TPD). Please try again in "
+                "11m31.2s. Upgrade at https://console.groq.com/settings/billing",
+                "credits or allowance are used up",
+            ),
             (404, "The model `m` does not exist", "derrick models list"),
             (401, "Invalid API key", "derrick auth status"),
         ],
@@ -492,6 +498,18 @@ class TestRun:
         assert (result.returncode, result.stdout) == (1, "")
         assert hint in " ".join(result.stderr.split())
         assert len(server.requests(CHAT)) == 1  # none of these is retried
+
+    def test_minute_limit_is_waited_for(self, server: FakeServer, project: Path) -> None:
+        """Groq's message links to its billing page. That isn't a used-up allowance."""
+        limit = (
+            "Rate limit reached for model `m` on tokens per minute (TPM). Please try again in "
+            "10ms. Need more tokens? Upgrade at https://console.groq.com/settings/billing"
+        )
+        server.reply(CHAT, _dialect_error(429, limit), says("Done"))
+        result = self.run(project, "hi")
+        assert (result.returncode, result.stdout.strip()) == (0, "Done")
+        assert "used up" not in result.stderr
+        assert len(server.requests(CHAT)) == 2
 
     def test_failure(self, server: FakeServer, project: Path) -> None:
         result = self.run(project, "hi")  # the server has no reply
