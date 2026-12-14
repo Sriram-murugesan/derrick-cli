@@ -108,6 +108,9 @@ Exit codes are those of `derrick run`: 0 done, 1 failed, 2 wrong usage, 3 someth
 | Hostile text can't disguise what is asked or shown | `TestHostileText`, `TestAudit.test_what_a_model_wrote_is_shown_safely` |
 | Undo never changes what it shouldn't | `test_undo.py` |
 | Unapproved project instructions are never used | `TestInstructions`, `TestRun.test_unapproved_instructions` |
+| A repository's Git settings can't make Derrick run anything; Git runs only in the sandbox, read-only, and never without it | `test_repository.py::test_hostile_git_settings_run_nothing`, `test_repository.py::test_a_filter_can_change_nothing`, `TestGitState.test_without_a_sandbox_git_is_never_run` |
+| Looking at a project reads no file that may hold secrets, follows no link, and runs nothing it finds | `test_repository.py::test_files_that_may_hold_secrets_are_never_read`, `test_repository.py::test_links_are_listed_but_never_followed`, `TestManifestsAreReadSafely`, `test_repository.py::test_unusual_names` |
+| Text from a project's files reaches the model only quoted, cleaned and bounded | `TestText`, `TestSummary`, `test_repository.py::test_injection_and_secrets_in_manifests` |
 | Secret removal can't be made slow by hostile input | `test_secrets.py::TestSpeed` |
 | The private logo and other private files are never packaged | `test_package.py::test_nothing_private_is_published` |
 

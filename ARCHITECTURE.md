@@ -48,6 +48,7 @@ Each is a package in `derrick_engine`.
 | `host` | Putting the engine together for an interface | Anything else |
 | `events` | Delivering events to interfaces | Event types, which are contracts |
 | `planning` | Checking a proposed plan, rating each step's risk, when a draft expires | Running plans, or asking a model |
+| `repository` | Looking at a project: its files, Git state, languages, manifests and tests | Changing it, or running what it finds |
 
 ### Dependency rules
 
@@ -62,6 +63,8 @@ Each is a package in `derrick_engine`.
    `providers` or `tools`.
 8. `planning` never imports `execution`, `host`, `permissions`, `providers`, `runtime` or `tools`:
    it only checks plans and can't run anything.
+9. `repository` imports only `contracts` and `sandbox`. It runs Git only in the sandbox, read-only,
+   and never runs it without one.
 
 `tests/unit/test_architecture.py` enforces these. Also, the engine never prints: in the
 native host, stdout carries the protocol. Ruff enforces that.
@@ -309,6 +312,7 @@ In `derrick_engine.contracts`. Unknown fields are rejected, and objects are immu
 | `ExecutionResult` | A tool's outcome | Output is always marked untrusted |
 | `PlanDraft` | A plan as a model proposes it | Paths must stay inside the project and out of `.git` |
 | `Plan` | A checked plan and its status | Illegal status changes raise an error. Approval never grants permissions, and is refused while a question blocks it |
+| `RepositoryProfile` | What looking at a project found | Its `facts` are what plans are checked against. Text from the project is cleaned and bounded |
 
 The interface for individual tools is `derrick_engine.tools.Tool`.
 

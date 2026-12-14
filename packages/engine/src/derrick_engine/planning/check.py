@@ -6,6 +6,7 @@ from typing import Any
 
 from derrick_engine.contracts import (
     FileChange,
+    GitState,
     PlanDraft,
     PlanStepDraft,
     RepositoryFacts,
@@ -156,10 +157,15 @@ def _order(steps: Sequence[PlanStepDraft]) -> tuple[tuple[str, ...], tuple[str, 
 
 
 def _warnings(draft: PlanDraft, facts: RepositoryFacts) -> Iterator[str]:
-    if facts.git is None:
+    if facts.git_state is GitState.NOT_A_REPOSITORY:
         yield (
             "This folder isn't a Git repository, so changes can't be compared with a commit, "
             "and there is no history to go back to."
+        )
+    elif facts.git_state is GitState.UNAVAILABLE:
+        yield (
+            "Git couldn't be used safely here, so it isn't known which files have changes you "
+            "haven't committed, and the risk of changing them may be higher than shown."
         )
     if not facts.complete:
         yield "The project is too large to look at completely, so some files weren't checked."

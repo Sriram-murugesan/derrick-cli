@@ -7,13 +7,14 @@ allows nothing, and every change still needs permission when it is made.
 
 from datetime import datetime
 from enum import StrEnum
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Annotated, Self
 
-from pydantic import AfterValidator, AwareDatetime, Field, StringConstraints, field_validator
+from pydantic import AwareDatetime, Field, StringConstraints, field_validator
 
 from derrick_engine.contracts._base import Contract, NonEmptyStr, new_id, utc_now
 from derrick_engine.contracts.model import ModelRef
+from derrick_engine.contracts.repository import GitBaseline, RelativePath
 
 MAX_STEPS = 30
 MAX_FILES_PER_STEP = 50
@@ -22,25 +23,6 @@ StepId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")]
 """Names a requirement, criterion or step, such as "add-tests"."""
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 LongText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=4000)]
-
-
-def _check_relative_path(path: str) -> str:
-    """A path inside the project, written with "/". It need not exist."""
-    if not path or len(path) > 500 or "\\" in path or "\0" in path:
-        raise ValueError("must be a path inside the project, written with /")
-    if any(ord(character) < 32 for character in path):
-        raise ValueError("must not contain control characters")
-    parts = PurePosixPath(path).parts
-    if path.startswith("/") or not parts:
-        raise ValueError("must be relative to the project")
-    if any(part in (".", "..") for part in path.split("/")) or path.endswith("/"):
-        raise ValueError("must name a file, without . or ..")
-    if parts[0].casefold() == ".git":
-        raise ValueError("must not be inside .git")
-    return path
-
-
-RelativePath = Annotated[str, AfterValidator(_check_relative_path)]
 
 
 class RiskLevel(StrEnum):
@@ -123,27 +105,6 @@ class PlanDraft(Contract):
     questions: tuple[Question, ...] = Field(default=(), max_length=20)
     criteria: tuple[Criterion, ...] = Field(min_length=1, max_length=50)
     steps: tuple[PlanStepDraft, ...] = Field(min_length=1, max_length=MAX_STEPS)
-
-
-class GitBaseline(Contract):
-    """The repository's state when it was looked at."""
-
-    head: str | None = None
-    """None before the first commit."""
-    branch: str | None = None
-    """None if HEAD is detached."""
-    dirty: frozenset[RelativePath] = frozenset()
-    """Files with changes the user hasn't committed."""
-
-
-class RepositoryFacts(Contract):
-    """What a plan is checked against."""
-
-    files: frozenset[RelativePath]
-    complete: bool
-    """False if looking stopped early, so a file missing from `files` may still exist."""
-    git: GitBaseline | None
-    """None outside a Git repository, where changes can't be compared with a commit."""
 
 
 class StepRisk(Contract):

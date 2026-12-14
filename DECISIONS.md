@@ -288,6 +288,17 @@ Secrets are removed from a plan before it is kept. A plan may be kept as a draft
 approves it, and a draft nobody approves expires exactly seven days after it was made. Approving a
 plan never grants any permission: every step still goes through the permission manager.
 
+## 064: Derrick looks at a project without running anything in it
+To plan, the model needs to know what a project is, but must never be shown the whole of it.
+Derrick lists the files, reads a few manifests, and gives the model a summary of at most 6,000
+characters. It stops at 20,000 files or after 10 seconds. A repository's own Git settings can make
+Git run programs, so Git runs only in the sandbox, read-only, with those settings turned off. With
+no sandbox, Git isn't run at all. A project inside a repository that starts in a folder above it
+can't use Git either, because the sandbox shows only the project. Plans are then told that
+uncommitted changes aren't known, rather than that there is no repository. Test commands found in
+manifests are only reported, never run. Files that may hold secrets are listed but never read, and
+anything taken from the project's files is quoted, with control codes shown and secrets removed.
+
 ## Open questions
 
 - **Ollama's `truncate` and `shift` options** should make prompts that are too long fail instead

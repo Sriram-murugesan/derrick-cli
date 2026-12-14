@@ -17,6 +17,8 @@ CONTRACTS_MAY_IMPORT = sys.stdlib_module_names | {"pydantic"}
 MUST_NOT_IMPORT = {
     "planning": {"execution", "host", "permissions", "providers", "runtime", "tools"},
 }
+# Looking at a project only reads it, through the sandbox.
+MAY_ONLY_IMPORT = {"repository": {"contracts", "sandbox"}}
 
 
 def imported_names(source: str, package: str) -> Iterator[str]:
@@ -72,6 +74,8 @@ def find_violations(root: Path) -> list[str]:
                 dependencies.setdefault(module, set()).add(parts[1])
                 if parts[1] in MUST_NOT_IMPORT.get(module, ()):
                     violations.append(f"{relative}: {module} may not import {name}")
+                if module in MAY_ONLY_IMPORT and parts[1] not in MAY_ONLY_IMPORT[module]:
+                    violations.append(f"{relative}: {module} may not import {name}")
                 if module == "contracts":
                     violations.append(f"{relative}: contracts may not import {name}")
                 if len(parts) > 2:
@@ -112,6 +116,12 @@ def test_engine_follows_dependency_rules() -> None:
         ),
         ({"planning/a.py": "from derrick_engine import tools"}, "planning may not import"),
         (
+            {"repository/a.py": "from derrick_engine.execution import x"},
+            "repository may not import derrick_engine.execution",
+        ),
+        ({"repository/a.py": "from derrick_engine import planning"}, "repository may not import"),
+        ({"repository/a.py": "from ..providers import x"}, "repository may not import"),
+        (
             {
                 "runtime/a.py": "from derrick_engine.tools import x",
                 "tools/a.py": "from derrick_engine import runtime",
@@ -132,6 +142,8 @@ def test_allowed_imports_pass(tmp_path: Path) -> None:
             "contracts/a.py": "import json, pydantic\nfrom derrick_engine.contracts.b import x",
             "providers/a.py": "import httpx\nfrom derrick_engine.contracts import x",
             "runtime/a.py": "from derrick_engine.providers import x\nfrom .b import y",
+            "repository/a.py": "from derrick_engine.sandbox import x\nfrom .b import y",
+            "repository/b.py": "from derrick_engine.contracts import x",
         },
     )
     assert find_violations(tmp_path) == []
