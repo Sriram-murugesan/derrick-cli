@@ -327,6 +327,23 @@ and without a terminal `--yes` is required. Plan IDs can be shortened, but only 
 matches one plan. Reading a file that may hold secrets is asked about in a terminal, and refused
 without one, as in `derrick run`.
 
+## 067: Carrying out a plan, a step at a time, with the user deciding after each
+An approved plan is carried out one step at a time, each as a task of its own that can change only
+the files the step names. Approval still allows nothing, so each change needs permission as
+before. Calls that would change other files are refused by the permission manager, through a
+permission no config can give, like reading secrets is asked about. A command could change
+anything, so what it changed is found from its checkpoint afterwards. Changes outside the step
+are kept, not undone, because undoing could destroy the user's work too, and the user has to look
+at them before anything else runs. For that, nothing that couldn't be undone may run while
+carrying out a plan. A model's own account of a step only goes to the user; the next step is told
+what the plan says and what Derrick recorded, so that what one step read can't instruct the next.
+Three failed attempts at a step are allowed, counting only attempts the model failed, not
+refusals, interruptions or outages, which would otherwise use up the attempts for reasons that
+aren't the step's. Steps are kept in a `plan_steps` table (database version 4), and changed only
+if nothing else changed them first. A lock file stops two processes carrying out one plan. The
+project is checked before each step against the plan's Git baseline, allowing for the plan's own
+changes. This is the engine only; the command comes next.
+
 ## Open questions
 
 - **Ollama's `truncate` and `shift` options** should make prompts that are too long fail instead

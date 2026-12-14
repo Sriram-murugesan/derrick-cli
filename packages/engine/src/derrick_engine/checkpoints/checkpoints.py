@@ -21,6 +21,7 @@ from derrick_engine.checkpoints.readers import Identify, Known, Measure, Save
 from derrick_engine.checkpoints.records import (
     KEPT_PER_WORKSPACE,
     Change,
+    ChangeStatus,
     Checkpoint,
     CheckpointError,
     CheckpointStatus,
@@ -160,6 +161,33 @@ class Checkpoints:
         if checkpoint.status is CheckpointStatus.OPEN and checkpoint.whole:
             return await asyncio.to_thread(self._compare_all, checkpoint, workspace, False)
         return await self._records.changes(checkpoint)
+
+    async def changed_in(self, session_id: str, workspace: Workspace) -> tuple[list[str], bool]:
+        """Every path that operations in a session changed, and whether that is all of them.
+
+        Where an operation was interrupted before what it changed was recorded, every path it
+        could have changed is included. If a checkpoint has expired, what it changed is no
+        longer known. Files hidden from commands, such as those that may hold secrets, aren't
+        saved, so changes to them aren't seen.
+        """
+        changed: set[str] = set()
+        complete = True
+        for checkpoint in await self._records.for_session(session_id):
+            match checkpoint.status:
+                case CheckpointStatus.UNCHANGED:
+                    continue
+                case CheckpointStatus.EXPIRED:
+                    complete = False
+                case CheckpointStatus.OPEN if not checkpoint.whole:
+                    changed.update(c.path for c in await self._records.changes(checkpoint))
+                case _:
+                    changed.update(
+                        change.path
+                        for change in await self.changes(checkpoint, workspace)
+                        if change.before != change.after
+                        and change.status is not ChangeStatus.RESTORED
+                    )
+        return sorted(changed), complete
 
     async def update(
         self, checkpoint: Checkpoint, status: CheckpointStatus, changes: Sequence[Change]

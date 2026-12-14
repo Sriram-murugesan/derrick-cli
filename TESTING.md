@@ -127,6 +127,12 @@ Exit codes are those of `derrick run`: 0 done, 1 failed, 2 wrong usage, 3 someth
 | A plan is saved whole or not at all, even when cancelled, and an earlier draft survives a failed save | `TestSubmitPlan.test_cancelled_while_saving_keeps_a_whole_plan`, `TestStore.test_failed_save_keeps_the_earlier_draft`, `TestStore.test_a_plan_changed_meanwhile_is_not_overwritten` |
 | Approving a plan grants no permission, starts nothing and asks no model | `test_plans_cli.py::TestSecurity::test_approving_grants_nothing`, `TestSecurity.test_no_tool_can_decide` |
 | A short plan ID is used only if it matches one plan | `TestStore.test_finding_by_the_start_of_an_id`, `TestProblems.test_unknown_and_unclear_ids` |
+| A step can change only the files it names, whatever the config allows; approving the plan allows no change | `test_steps.py::TestPermissions`, `TestScope`, `test_carrying_out.py::test_changing_another_file_is_refused`, `test_carrying_out.py::test_a_step_from_start_to_done` |
+| What a command changes outside a step is kept, listed, and stops everything until the user decides | `test_carrying_out.py::test_a_command_changing_other_files_stops_everything`, `TestDecide.test_changes_outside_must_be_looked_at_first` |
+| Only failed attempts the model had a chance at count towards the limit of three | `TestJudge`, `test_carrying_out.py::test_what_counts_as_a_failed_attempt` |
+| Carrying out a plan does nothing that couldn't be undone, and stops if the project changed since planning | `test_carrying_out.py::test_only_what_can_be_undone`, `test_carrying_out.py::test_the_project_changed_since_planning` |
+| What one step's model said never reaches the next step | `TestPrompt`, `test_carrying_out.py::test_steps_run_in_order_and_each_sees_only_its_own` |
+| Stopping, interruptions and two processes never leave a step half recorded | `test_carrying_out.py::test_stopped_while_running`, `test_carrying_out.py::test_left_running_when_derrick_stopped`, `test_carrying_out.py::test_one_process_at_a_time`, `TestStepStore.test_changes_never_overwrite_each_other` |
 | No tool can approve a plan, and plans are never deleted | `TestStore.test_nothing_is_ever_deleted`, `test_planning.py::test_from_goal_to_draft` |
 | Secret removal can't be made slow by hostile input | `test_secrets.py::TestSpeed` |
 | The private logo and other private files are never packaged | `test_package.py::test_nothing_private_is_published` |

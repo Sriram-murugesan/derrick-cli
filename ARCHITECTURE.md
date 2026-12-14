@@ -49,7 +49,8 @@ Each is a package in `derrick_engine`.
 | `events` | Delivering events to interfaces | Event types, which are contracts |
 | `planning` | Checking a proposed plan, rating each step's risk, when a draft expires | Running plans, or asking a model |
 | `repository` | Looking at a project: its files, Git state, languages, manifests and tests | Changing it, or running what it finds |
-| `plans` | Keeping plans: drafts, newer versions, expiry, the user's decision | Checking or running them |
+| `plans` | Keeping plans: drafts, newer versions, expiry, the user's decision, how each step went | Checking or running them |
+| `runs` | Carrying out an approved plan, a step at a time, and recording what each step changed | Running tools, or deciding about permissions or steps |
 
 ### Dependency rules
 
@@ -66,6 +67,9 @@ Each is a package in `derrick_engine`.
    `tools`: they only check and keep plans, and can't run anything.
 9. `repository` imports only `contracts` and `sandbox`. It runs Git only in the sandbox, read-only,
    and never runs it without one.
+10. `runs` imports only `checkpoints`, `contracts`, `plans`, `repository`, `runtime`, `sandbox` and
+    `storage`. It starts tasks with `StartTask` and follows their events, as an interface does, so
+    it can't run a tool or decide a permission itself.
 
 `tests/unit/test_architecture.py` enforces these. Also, the engine never prints: in the
 native host, stdout carries the protocol. Ruff enforces that.
@@ -120,7 +124,38 @@ Only the user can approve or reject a plan, through `engine.plans`; no tool does
 grants no permission. `derrick approve` and `derrick reject` open only the database, so they start
 no model, tool or runtime. The store decides whether a plan may be approved; `--yes` only skips
 asking to confirm. A draft nobody approves becomes `expired` after seven days. It stays stored,
-like every plan: nothing deletes plans. Nothing runs plans yet.
+like every plan: nothing deletes plans.
+
+### Carrying out a plan
+
+`engine.runs` carries out an approved plan one step at a time, in the order the plan was checked
+in. There is no command for it yet.
+
+1. Before each step, Derrick looks at the project again. If its latest commit has changed, or a
+   file the plan changes was changed by something other than the plan's own steps, it refuses.
+   Without Git, it can only warn.
+2. Each step is a task with the purpose `execute`, in a session of its own. It is asked to carry
+   out only that step, and given the approved plan's text for it, never what an earlier step's
+   model said. It gets `instructions/executing.md`.
+3. It may change only the files the step names. A call that would change another file needs
+   `plan.out_of_scope`, which is always refused. Every other change needs permission exactly as
+   usual: approving the plan allowed nothing. Nothing that couldn't be undone is allowed, and
+   neither are `remember` and `submit_plan`.
+4. The model reports with `finish_step`, the only tool that needs `plan.report`. That records
+   what it said; it decides nothing.
+5. When the task ends, Derrick works out from the checkpoints what the step changed. Files it
+   changed that the step doesn't name, which only a command can do, are kept and listed, and
+   nothing else happens until the user keeps or undoes them.
+6. The user decides: the step is done, isn't done, retry, skip, or stop. Stopping undoes nothing.
+   When every step is done or skipped, the plan is `completed`.
+
+A step can fail `MAX_STEP_FAILURES` (3) times, then only be skipped or the plan stopped. Only
+attempts where the model had its chance count: it said the step failed, stopped without saying,
+ran out of turns or time, or the user said it wasn't done. A refusal, the user stopping it, or a
+failure of Derrick or the provider doesn't count. A step left running when Derrick stopped is
+recorded as interrupted, with what it changed, the next time the plan is opened. Only one process
+at a time can carry out a plan, and every change to a step is refused if something else changed it
+first.
 
 ### Running out of road
 
@@ -190,7 +225,8 @@ The system message combines these, with earlier ones taking priority:
    user must approve each one's exact text.
 4. The workspace's, in `DERRICK.md`, if the user has approved its exact text.
 
-A planning task also gets `instructions/planning.md`, right after Derrick's own. Agent-specific
+A planning task also gets `instructions/planning.md`, and a task carrying out a step
+`instructions/executing.md`, right after Derrick's own. Agent-specific
 instructions will be added when there is more than one kind of agent.
 
 ## Tools
@@ -204,6 +240,7 @@ instructions will be added when there is more than one kind of agent.
 | `remember` | `memory.write` | Always asks, whatever the config says |
 | `inspect_repository` | `filesystem.read` | Allowed. Uses Git only if the sandbox works |
 | `submit_plan` | `plan.propose` | Allowed, only in planning tasks. Saves a draft and changes no file |
+| `finish_step` | `plan.report` | Allowed, only in tasks carrying out a step. Says how it went, and decides nothing |
 
 `search_files` and `git` run programs without asking, so they get a stricter sandbox in which even the
 workspace is read-only. A repository's own Git settings can make Git run anything.
@@ -215,8 +252,9 @@ or the files can't be saved, it doesn't run.
 ### How permission is decided
 
 1. Browser tasks can never use files or commands, and tasks without a workspace have none to use.
-   Planning tasks can only read and propose a plan, and only planning tasks can propose one.
-   Config can't change this.
+   Planning tasks can only read and propose a plan, and only planning tasks can propose one. A task
+   carrying out a step can change only the files the step names, can't do what couldn't be undone,
+   and is the only kind that can report on a step. Config can't change this.
 2. The user's config says allow, ask or deny. If a tool needs several permissions, the strictest
    rule wins.
 3. "Allow for session" covers the same tool with the same permissions, with any arguments. If the tool
@@ -340,7 +378,9 @@ In `derrick_engine.contracts`. Unknown fields are rejected, and objects are immu
 | `ExecutionResult` | A tool's outcome | Output is always marked untrusted |
 | `PlanDraft` | A plan as a model proposes it | Paths must stay inside the project and out of `.git` |
 | `Plan` | A checked plan and its status | Illegal status changes raise an error. Approval never grants permissions, and is refused while a question blocks it |
-| `TaskPurpose` | Whether a task chats or plans | Defaults to chat, so older commands mean the same |
+| `TaskPurpose` | Whether a task chats, plans, or carries out a step | Defaults to chat, so older commands mean the same |
+| `StepScope` | The step an execute task carries out | Limits what it may change. Only execute tasks have one, and they must |
+| `StepRun` | How carrying out a step is going | Every change raises its revision, so two can't overwrite each other |
 | `RepositoryProfile` | What looking at a project found | Its `facts` are what plans are checked against. Text from the project is cleaned and bounded |
 
 The interface for individual tools is `derrick_engine.tools.Tool`.

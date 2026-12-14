@@ -32,6 +32,10 @@ class Permission(StrEnum):
     MEMORY_WRITE = "memory.write"
     PLAN_PROPOSE = "plan.propose"
     """Save a proposed plan as a draft. Changes nothing in the project, and allows nothing."""
+    PLAN_REPORT = "plan.report"
+    """Say how carrying out a step went. Changes nothing: the user decides whether it is done."""
+    PLAN_OUT_OF_SCOPE = "plan.out_of_scope"
+    """Change a file the step being carried out doesn't name. Always refused."""
 
 
 class ToolDefinition(Contract):

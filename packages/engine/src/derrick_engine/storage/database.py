@@ -15,8 +15,8 @@ from sqlalchemy.pool import NullPool
 
 metadata = MetaData()
 
-SCHEMA_VERSION = 3
-"""1 was Derrick 0.1. 2 added memories and checkpoints. 3 added plans.
+SCHEMA_VERSION = 4
+"""1 was Derrick 0.1. 2 added memories and checkpoints. 3 added plans. 4 added their steps.
 
 Raise it when the tables change, and add a step to `UPGRADES`.
 """
@@ -24,6 +24,7 @@ Raise it when the tables change, and add a step to `UPGRADES`.
 UPGRADES: dict[int, Callable[[Connection], None]] = {
     2: lambda connection: None,  # only new tables, which `create_all` adds
     3: lambda connection: None,  # only new tables, which `create_all` adds
+    4: lambda connection: None,  # only new tables, which `create_all` adds
 }
 """Each changes a database from the version before. All of an upgrade is one transaction."""
 

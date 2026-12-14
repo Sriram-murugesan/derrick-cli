@@ -251,3 +251,78 @@ class Plan(Contract):
                 raise ValueError("when must include a time zone")
             changes["decided_at"] = when
         return self.model_copy(update=changes)
+
+
+MAX_STEP_FAILURES = 3
+"""Failed attempts at a step before it can only be skipped, or the plan stopped.
+
+Only attempts where the model had its chance and didn't finish count: it said the step failed, it
+stopped without saying, it ran out of turns or time, or the user said the result wasn't done. A
+refused permission, the user stopping it, a provider failing, or changes outside the step don't.
+"""
+MAX_PATHS_KEPT = 500
+
+
+class StepScope(Contract):
+    """The one step of an approved plan that an execute task carries out."""
+
+    plan_id: NonEmptyStr
+    step_id: StepId
+    files: frozenset[RelativePath] = Field(default=frozenset(), max_length=MAX_FILES_PER_STEP)
+    """The only files the task may change by name. What commands change is checked afterwards."""
+
+
+class StepOutcome(StrEnum):
+    DONE = "done"
+    FAILED = "failed"
+
+
+class StepReport(Contract):
+    """What the model said about its attempt. The user decides whether the step is done."""
+
+    outcome: StepOutcome
+    summary: LongText
+
+
+class StepRun(Contract):
+    """How carrying out one step of a plan is going."""
+
+    plan_id: NonEmptyStr
+    step_id: StepId
+    position: int = Field(ge=0)
+    """Where it comes in the plan's order."""
+    status: StepStatus = StepStatus.PENDING
+    revision: int = Field(default=0, ge=0)
+    """Goes up with every change, so that two changes can't overwrite each other."""
+    attempts: int = Field(default=0, ge=0)
+    failures: int = Field(default=0, ge=0)
+    """Attempts that count towards `MAX_STEP_FAILURES`."""
+    session_id: NonEmptyStr | None = None
+    """Of the latest attempt. Each attempt has a session of its own."""
+    report: StepReport | None = None
+    changed: tuple[NonEmptyStr, ...] = Field(default=(), max_length=MAX_PATHS_KEPT)
+    """Files the latest attempt changed, as far as is known."""
+    more_changed: int = Field(default=0, ge=0)
+    """Changed files beyond those listed."""
+    out_of_scope: tuple[NonEmptyStr, ...] = Field(default=(), max_length=MAX_PATHS_KEPT)
+    """Changed files the step didn't name, which the user hasn't yet looked at. Nothing goes on
+    until they decide."""
+    accepted: tuple[NonEmptyStr, ...] = Field(default=(), max_length=MAX_PATHS_KEPT)
+    """Changes outside the step that the user chose to keep."""
+    note: ShortText | None = None
+    """Why it is blocked or failed."""
+    updated_at: AwareDatetime = Field(default_factory=utc_now)
+
+    @property
+    def can_retry(self) -> bool:
+        return self.failures < MAX_STEP_FAILURES
+
+    def with_status(self, status: StepStatus, when: datetime, **changes: object) -> Self:
+        """Return a changed copy, or raise `InvalidPlanTransitionError`."""
+        if status is not self.status:
+            check_step_transition(self.status, status)
+        if when.tzinfo is None:
+            raise ValueError("when must include a time zone")
+        return self.model_copy(
+            update={"status": status, "revision": self.revision + 1, "updated_at": when, **changes}
+        )

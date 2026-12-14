@@ -20,7 +20,12 @@ MUST_NOT_IMPORT = {
     "plans": {"execution", "host", "permissions", "providers", "runtime", "tools"},
 }
 # Looking at a project only reads it, through the sandbox.
-MAY_ONLY_IMPORT = {"repository": {"contracts", "sandbox"}}
+MAY_ONLY_IMPORT = {
+    "repository": {"contracts", "sandbox"},
+    # Carries out plans only through the runtime's commands and events, as an interface does, so
+    # it can't run a tool or grant a permission itself.
+    "runs": {"checkpoints", "contracts", "plans", "repository", "runtime", "sandbox", "storage"},
+}
 
 
 def imported_names(source: str, package: str) -> Iterator[str]:

@@ -35,6 +35,9 @@ _plans = Table(
     Column("document", String, nullable=False),
 )
 
+plans_table = _plans
+"""For storing steps with their plans, in the same transactions."""
+
 DECISIONS = frozenset({PlanStatus.APPROVED, PlanStatus.REJECTED})
 """What the user may decide about a draft. Deciding never grants a permission."""
 

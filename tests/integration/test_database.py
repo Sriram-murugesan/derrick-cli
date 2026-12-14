@@ -13,7 +13,7 @@ from derrick_engine.config import CheckpointSettings
 from derrick_engine.contracts import TaskOrigin
 from derrick_engine.instructions import InstructionApprovals
 from derrick_engine.memory import MemoryStore
-from derrick_engine.plans import PlanStore
+from derrick_engine.plans import PlanStore, StepStore
 from derrick_engine.sessions import SessionError, SessionStore
 from derrick_engine.storage import Database, StorageError, database
 
@@ -54,6 +54,7 @@ class TestUpgrade:
             await MemoryStore(db).add(PROJECT, "we use tabs")
         with sqlite3.connect(path) as connection:
             connection.execute("DROP TABLE plans")
+            connection.execute("DROP TABLE plan_steps")
             connection.execute("PRAGMA user_version = 2")
         connection.close()
         before = look(path)
@@ -61,9 +62,27 @@ class TestUpgrade:
             assert [m.text for m in await MemoryStore(db).list(PROJECT)] == ["we use tabs"]
             assert list(await PlanStore(db).for_workspace(PROJECT)) == []
         version, tables, _ = look(path)
-        assert version == database.SCHEMA_VERSION == 3
-        assert set(tables) == set(before[1]) | {"plans"}
+        assert version == database.SCHEMA_VERSION == 4
+        assert set(tables) == set(before[1]) | {"plans", "plan_steps"}
         assert look(tmp_path / "derrick.db.2.backup")[:2] == before[:2]
+
+    async def test_from_3_adds_plan_steps(self, tmp_path: Path) -> None:
+        """A database as M1 left it: plans, but no steps being carried out."""
+        path = tmp_path / "derrick.db"
+        async with await Database.open(path) as db:
+            await MemoryStore(db).add(PROJECT, "we use tabs")
+        with sqlite3.connect(path) as connection:
+            connection.execute("DROP TABLE plan_steps")
+            connection.execute("PRAGMA user_version = 3")
+        connection.close()
+        before = look(path)
+        async with await Database.open(path) as db:
+            assert [m.text for m in await MemoryStore(db).list(PROJECT)] == ["we use tabs"]
+            assert await StepStore(db).steps("nothing") == []
+        version, tables, _ = look(path)
+        assert version == 4
+        assert set(tables) == set(before[1]) | {"plan_steps"}
+        assert look(tmp_path / "derrick.db.3.backup")[:2] == before[:2]
 
     async def test_from_0_1(self, tmp_path: Path) -> None:
         path = make_old(tmp_path / "derrick.db")

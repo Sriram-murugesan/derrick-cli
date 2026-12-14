@@ -19,6 +19,7 @@ from derrick_engine.contracts import (
     PlanStatus,
     RiskLevel,
     StartTask,
+    StepScope,
     TaskOrigin,
     TaskPurpose,
     ToolDefinition,
@@ -53,6 +54,8 @@ def make_task(purpose: TaskPurpose = PLAN, **fields: Any) -> AgentTask:
         "workspace": Path("/w"),
         "purpose": purpose,
     }
+    if purpose is TaskPurpose.EXECUTE:
+        defaults["step"] = StepScope(plan_id="p", step_id="s1", files=frozenset({"app.py"}))
     return AgentTask.model_validate(defaults | fields)
 
 
@@ -179,18 +182,25 @@ class TestPermissions:
             input_schema={"type": "object"},
             permissions=frozenset({permission}),
         )
-        allowed_in_plans = {
-            Permission.FILESYSTEM_READ,
-            Permission.FILESYSTEM_SENSITIVE,
-            Permission.PLAN_PROPOSE,
+        # What each purpose may never use, even when the config allows everything.
+        never = {
+            PLAN: set(Permission)
+            - {
+                Permission.FILESYSTEM_READ,
+                Permission.FILESYSTEM_SENSITIVE,
+                Permission.PLAN_PROPOSE,
+            },
+            CHAT: {Permission.PLAN_PROPOSE, Permission.PLAN_REPORT, Permission.PLAN_OUT_OF_SCOPE},
+            TaskPurpose.EXECUTE: {
+                Permission.PLAN_PROPOSE,
+                Permission.MEMORY_WRITE,
+                Permission.FILESYSTEM_IRREVERSIBLE,
+                Permission.PLAN_OUT_OF_SCOPE,
+            },
         }
-        denied = (
-            permission not in allowed_in_plans
-            if purpose is PLAN
-            else permission is Permission.PLAN_PROPOSE
-        )
+        assert set(never) == set(TaskPurpose)
         rule = everything(ALLOW).rule(make_task(purpose), definition)
-        assert (rule is DENY) is denied
+        assert (rule is DENY) is (permission in never[purpose])
 
     def test_reading_secrets_is_still_asked_about_in_a_plan(self) -> None:
         definition = TOOLS["read_file"].model_copy(
@@ -328,9 +338,7 @@ class TestStore:
             await store.save(clash)
         assert (await store.get(first.id)).status is PlanStatus.DRAFT
 
-    async def test_finding_by_the_start_of_an_id(
-        self, database: Database, workspace: Path
-    ) -> None:
+    async def test_finding_by_the_start_of_an_id(self, database: Database, workspace: Path) -> None:
         store = PlanStore(database, Clock())
         one = await store.save(make_plan(workspace).model_copy(update={"id": "ab12"}))
         await store.save(make_plan(workspace, task_id="u").model_copy(update={"id": "ab34"}))

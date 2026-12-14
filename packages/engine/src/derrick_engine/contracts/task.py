@@ -4,10 +4,11 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Self
 
-from pydantic import AwareDatetime, Field, field_validator
+from pydantic import AwareDatetime, Field, field_validator, model_validator
 
 from derrick_engine.contracts._base import Contract, NonEmptyStr, new_id, utc_now
 from derrick_engine.contracts.model import ModelRef
+from derrick_engine.contracts.project import StepScope
 
 
 class TaskStatus(StrEnum):
@@ -60,6 +61,9 @@ class TaskPurpose(StrEnum):
     """Help with the project, using any tool the user allows."""
     PLAN = "plan"
     """Propose a plan. Can only look at the project, never change it or run commands."""
+    EXECUTE = "execute"
+    """Carry out one step of an approved plan. Can change only the files the step names, and
+    every change still needs permission as usual."""
 
 
 class TaskLimits(Contract):
@@ -76,6 +80,8 @@ class AgentTask(Contract):
     origin: TaskOrigin
     """Set by the host process. Never taken from a client message."""
     purpose: TaskPurpose = TaskPurpose.CHAT
+    step: StepScope | None = None
+    """The step an execute task carries out. Only execute tasks have one, and they must."""
     workspace: Path | None = None
     """The directory file tools are confined to. None means no file access."""
     limits: TaskLimits = TaskLimits()
@@ -88,6 +94,12 @@ class AgentTask(Contract):
         if value is not None and not value.is_absolute():
             raise ValueError("workspace must be an absolute path")
         return value
+
+    @model_validator(mode="after")
+    def _step_only_for_execution(self) -> Self:
+        if (self.step is not None) != (self.purpose is TaskPurpose.EXECUTE):
+            raise ValueError("an execute task needs a step, and only an execute task may have one")
+        return self
 
     def with_status(self, status: TaskStatus) -> Self:
         """Return a copy in the new status, or raise `InvalidTaskTransitionError`."""

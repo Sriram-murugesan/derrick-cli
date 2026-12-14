@@ -13,7 +13,9 @@ same version.
   risk and keeps it as a draft, without changing any file. `derrick plans list` and
   `derrick plans show` show plans, `derrick plan --revise` answers a plan's questions, and
   `derrick approve` and `derrick reject` decide on one. Approving doesn't carry out the plan:
-  Derrick can't yet. The database is upgraded to version 3, after a backup.
+  Derrick can't yet. The database is upgraded to version 4, after a backup.
+- The engine can carry out an approved plan a step at a time, each step changing only the files it
+  names, with every change still needing permission. There is no command for it yet.
 
 ### Fixed
 

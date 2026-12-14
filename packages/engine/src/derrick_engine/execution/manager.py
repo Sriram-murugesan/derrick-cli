@@ -23,12 +23,13 @@ from derrick_engine.contracts import (
 )
 from derrick_engine.memory import MemoryStore
 from derrick_engine.permissions import DecidedBy, PermissionManager
-from derrick_engine.plans import PlanStore
+from derrick_engine.plans import PlanStore, StepStore
 from derrick_engine.sandbox import Sandbox, Workspace, WorkspaceError, remove_secrets
 from derrick_engine.storage import AuditDecision, AuditEntry, AuditLog
 from derrick_engine.tools import (
     EditFile,
     FindFiles,
+    FinishStep,
     Git,
     InspectRepository,
     ListFiles,
@@ -51,7 +52,10 @@ MAX_SUBJECT = 200
 
 
 def create_tools(
-    sandbox: Sandbox | None, memory: MemoryStore | None = None, plans: PlanStore | None = None
+    sandbox: Sandbox | None,
+    memory: MemoryStore | None = None,
+    plans: PlanStore | None = None,
+    steps: StepStore | None = None,
 ) -> ToolRegistry:
     """The built-in tools. Without a sandbox, none that run programs, though looking at a
     project still works, without Git."""
@@ -65,6 +69,8 @@ def create_tools(
         registry.register(Remember(memory))
     if plans is not None:
         registry.register(SubmitPlan(sandbox, plans))
+    if steps is not None:
+        registry.register(FinishStep(steps))
     return registry
 
 
@@ -137,7 +143,8 @@ class ExecutionManager:
             return result(ExecutionStatus.ERROR, error=error)
 
         paths = tool.paths_changed(arguments)
-        definition = await self._check_undoable(task, tool.definition, workspace, paths)
+        definition = await _check_scope(task, tool.definition, workspace, paths)
+        definition = await self._check_undoable(task, definition, workspace, paths)
         definition = await self._check_sensitive(definition, workspace, tool.paths_read(arguments))
         answer = await self._permissions.authorize(
             task, definition, json.dumps(values, sort_keys=True), context.request_permission
@@ -320,6 +327,40 @@ def _without_secrets(arguments: str) -> str:
         return value
 
     return json.dumps(clean(values))
+
+
+async def _check_scope(
+    task: AgentTask,
+    definition: ToolDefinition,
+    workspace: Workspace | None,
+    paths: Sequence[str] | None,
+) -> ToolDefinition:
+    """Changing a file the step being carried out doesn't name needs a permission never given.
+
+    A command could change anything, so what it changed is checked once the step ends instead.
+    """
+    if task.step is None or workspace is None or not paths:
+        return definition
+
+    def outside() -> bool:
+        allowed = set()
+        for path in task.step.files if task.step else ():
+            try:
+                allowed.add(workspace.check_writable(path).as_posix())
+            except WorkspaceError:
+                continue
+        for path in paths:
+            try:
+                if workspace.check_writable(path).as_posix() not in allowed:
+                    return True
+            except WorkspaceError:
+                return True  # the tool will refuse it anyway
+        return False
+
+    if not await asyncio.to_thread(outside):
+        return definition
+    needed = definition.permissions | {Permission.PLAN_OUT_OF_SCOPE}
+    return definition.model_copy(update={"permissions": needed})
 
 
 def _explain(exc: ValidationError) -> str:

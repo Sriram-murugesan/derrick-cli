@@ -1,25 +1,31 @@
-"""Tools for proposing a plan. They look at the project and save a draft, and change nothing.
+"""Tools for plans. They look at the project, save a draft, or report on a step, and change
+nothing.
 
 A plan is saved only through `submit_plan`, which checks it against a fresh look at the project.
-Derrick, not the model, decides whether a plan is valid and how risky each step is.
+Derrick, not the model, decides whether a plan is valid and how risky each step is. A step is
+reported on only through `finish_step`, and the user, not the model, decides whether it is done.
 """
 
 import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import Field
 
 from derrick_engine.contracts import (
     Permission,
     Plan,
     PlanDraft,
+    StepOutcome,
+    StepReport,
     TaskPurpose,
     ToolDefinition,
     utc_now,
 )
 from derrick_engine.planning import CheckedPlan, check, expires_at
-from derrick_engine.plans import PlanError, PlanStore
+from derrick_engine.plans import PlanError, PlanStore, StepStore
 from derrick_engine.repository import inspect, summarize
 from derrick_engine.sandbox import Sandbox
 from derrick_engine.tools.base import Arguments, Tool, ToolContext, ToolError, ToolOutput
@@ -138,6 +144,47 @@ class SubmitPlan(Tool[SubmitPlanArguments]):
         self._rejected.move_to_end(task_id)
         while len(self._rejected) > _TASKS_REMEMBERED:
             self._rejected.popitem(last=False)
+
+
+class FinishStepArguments(Arguments):
+    outcome: Literal["done", "failed"] = Field(
+        description="done if the step is finished, failed if it can't be done"
+    )
+    summary: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="What you changed and how you checked it, or why the step can't be done.",
+    )
+
+
+class FinishStep(Tool[FinishStepArguments]):
+    name = "finish_step"
+    description = (
+        "Say how carrying out the step went, once it is finished or you can't go on. The user "
+        "then checks the result and decides whether the step is done. Changes nothing."
+    )
+    permissions = frozenset({Permission.PLAN_REPORT})
+    arguments_type = FinishStepArguments
+
+    def __init__(self, steps: StepStore) -> None:
+        self._steps = steps
+
+    async def run(self, arguments: FinishStepArguments, context: ToolContext) -> ToolOutput:
+        task = context.task
+        if task is None or task.purpose is not TaskPurpose.EXECUTE or task.step is None:
+            raise ToolError("only a task carrying out a plan's step can finish one")
+        report = StepReport(outcome=StepOutcome(arguments.outcome), summary=arguments.summary)
+        try:
+            # Once saving starts it finishes, so that what is reported is what was kept.
+            await asyncio.shield(
+                self._steps.report(task.step.plan_id, task.step.step_id, task.session_id, report)
+            )
+        except PlanError as exc:
+            raise ToolError(str(exc)) from None
+        return ToolOutput(
+            "Reported. Now tell the user in a sentence or two what you did, and stop. The user "
+            "checks the result and decides whether the step is done."
+        )
 
 
 def _describe(plan: Plan) -> str:

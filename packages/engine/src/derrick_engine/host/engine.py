@@ -17,8 +17,9 @@ from derrick_engine.execution import ExecutionManager, Undo, create_tools
 from derrick_engine.instructions import InstructionApprovals
 from derrick_engine.memory import MemoryStore
 from derrick_engine.permissions import PermissionManager
-from derrick_engine.plans import PlanStore
+from derrick_engine.plans import PlanStore, StepStore
 from derrick_engine.providers import ModelRouter, create_router
+from derrick_engine.runs import PlanRunner
 from derrick_engine.runtime import AgentRuntime
 from derrick_engine.sandbox import Sandbox, remember_secrets
 from derrick_engine.sessions import SessionStore
@@ -40,6 +41,8 @@ class Engine:
     memory: MemoryStore
     plans: PlanStore
     """Plans that tasks proposed. Only the user may approve or reject one."""
+    runs: PlanRunner
+    """Carries out approved plans, a step at a time. Only the user decides what happens next."""
     undo: Undo
     sandbox: Sandbox | None
     """None if commands can't run here."""
@@ -102,7 +105,8 @@ async def open_engine(config: Config, origin: TaskOrigin) -> AsyncGenerator[Engi
         sessions = SessionStore(database, origin)
         memory = MemoryStore(database)
         plans = PlanStore(database)
-        tools = create_tools(sandbox, memory, plans)
+        steps = StepStore(database)
+        tools = create_tools(sandbox, memory, plans, steps)
         audit = AuditLog(database)
         checkpoints = Checkpoints(database, config.checkpoints, share_sensitive=share_sensitive)
         executor = ExecutionManager(
@@ -123,6 +127,13 @@ async def open_engine(config: Config, origin: TaskOrigin) -> AsyncGenerator[Engi
                 approvals=approvals,
                 memory=memory,
                 plans=plans,
+                runs=PlanRunner(
+                    runtime=runtime,
+                    plans=plans,
+                    steps=steps,
+                    checkpoints=checkpoints,
+                    sandbox=sandbox,
+                ),
                 undo=Undo(
                     checkpoints=checkpoints, permissions=permissions, audit=audit, origin=origin
                 ),
