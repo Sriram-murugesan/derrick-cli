@@ -96,6 +96,16 @@ What the sandbox does **not** do:
   runs outside the sandbox when you next run it. Review changes before running them.
 - **Stop a command creating a `.git`** where there wasn't one.
 
+## Plans
+
+`derrick plan` can only look at the project and propose a plan: whatever your settings allow, it
+can't change files or run commands. Reading a file that may hold secrets is still asked about, and
+refused when there is no terminal to ask in. Derrick checks the plan and works out its risk itself.
+
+Approving a plan, with `derrick approve`, allows nothing. Derrick can't carry out plans yet, and
+when it can, each change will still need your permission. Only you can approve or reject a plan: the
+model has no way to. A draft you don't approve expires after seven days, and is kept.
+
 ## Undo
 
 Before each change, and before each command, Derrick saves the files that could change. In a chat,

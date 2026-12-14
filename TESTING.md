@@ -77,6 +77,16 @@ Exit codes are those of `derrick run`: 0 done, 1 failed, 2 wrong usage, 3 someth
 | Wrong usage | unknown option, empty prompt, unknown tool | Says what's wrong | — | 2 or 1 | No | — | `test_problems_have_exit_codes`, `TestRun.test_mistakes` |
 | Interrupted | Ctrl+C (SIGINT) | Stops at once | Commands it started are killed | 130 | No | Works afterwards | `TestAutomationUser.test_interrupted`, `test_sandbox.py` |
 
+### Planning user
+
+| Step | Input | Expected | Security | Exit | Retried | State kept | Tests |
+|---|---|---|---|---|---|---|---|
+| Asks for a plan | `derrick plan "…"` | The kept plan on standard output, progress on standard error | Only looking and proposing are possible; no file changes | 0 | — | Draft plan | `TestPlanning.test_from_goal_to_approval` |
+| Looks at plans | `derrick plans list`, `derrick plans show ID` | Every part of the plan, with Derrick's risk and warnings | Text from the model is cleaned and secrets removed | 0 | — | — | `TestPlanning`, `TestPlanView` |
+| Answers questions | `derrick plan --revise ID "…"` | A new version replaces the draft | Only a draft can be revised | 0 | — | Old version superseded | `TestQuestionsAndRevisions` |
+| Decides | `derrick approve ID`, `derrick reject ID` | Asks to confirm, or `--yes` without a terminal | Expired, replaced or blocked plans are refused, even with `--yes` | 0 or 1 | — | Decision | `TestPlanning`, `TestQuestionsAndRevisions.test_expired_drafts` |
+| Interrupts | Ctrl+C while planning or confirming | Stops | Nothing half saved | 130 | — | Plans as they were | `TestProblems.test_interrupted_while_planning`, `TestPlanning.test_deciding_in_a_terminal` |
+
 ### Failure recovery
 
 | Step | Input | Expected | Security | Exit | Retried | State kept | Tests |
@@ -115,6 +125,8 @@ Exit codes are those of `derrick run`: 0 done, 1 failed, 2 wrong usage, 3 someth
 | Every proposed plan is checked against a fresh look at the project, and a plan with problems is never saved | `TestSubmitPlan.test_checked_against_a_fresh_look`, `TestSubmitPlan.test_problems_are_reported_and_nothing_is_saved`, `test_planning.py::test_from_goal_to_draft` |
 | Text in a project never becomes instructions for a planning task | `test_planning.py::test_project_text_never_becomes_instructions` |
 | A plan is saved whole or not at all, even when cancelled, and an earlier draft survives a failed save | `TestSubmitPlan.test_cancelled_while_saving_keeps_a_whole_plan`, `TestStore.test_failed_save_keeps_the_earlier_draft`, `TestStore.test_a_plan_changed_meanwhile_is_not_overwritten` |
+| Approving a plan grants no permission, starts nothing and asks no model | `test_plans_cli.py::TestSecurity::test_approving_grants_nothing`, `TestSecurity.test_no_tool_can_decide` |
+| A short plan ID is used only if it matches one plan | `TestStore.test_finding_by_the_start_of_an_id`, `TestProblems.test_unknown_and_unclear_ids` |
 | No tool can approve a plan, and plans are never deleted | `TestStore.test_nothing_is_ever_deleted`, `test_planning.py::test_from_goal_to_draft` |
 | Secret removal can't be made slow by hostile input | `test_secrets.py::TestSpeed` |
 | The private logo and other private files are never packaged | `test_package.py::test_nothing_private_is_published` |

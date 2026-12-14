@@ -33,6 +33,11 @@ Then, in a project's folder, run `derrick`. See [installation](docs/installation
 | `derrick --resume ID` | Continue any conversation |
 | `derrick run "fix the typo" --yes` | Do one task without asking, for scripts |
 | `derrick sessions list` | See saved conversations |
+| `derrick plan "add login"` | Get a plan for a change, without changing anything |
+| `derrick plans list` | See this project's plans |
+| `derrick plans show ID` | See a plan in full |
+| `derrick plan --revise ID "…"` | Answer a plan's questions, or change it |
+| `derrick approve ID`, `derrick reject ID` | Decide on a plan. Derrick doesn't carry out plans yet |
 | `derrick models list` | See the models you can use |
 | `derrick models use PROVIDER/MODEL` | Choose a model |
 | `derrick tools list` | See what Derrick can do, and what it asks about first |

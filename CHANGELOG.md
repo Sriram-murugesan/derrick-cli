@@ -9,9 +9,11 @@ same version.
 
 ### Added
 
-- The engine can plan: a planning task looks at a project, asks the model for a plan, checks it,
-  rates its risk and saves it as a draft, without changing any file. There is no command for it
-  yet. The database is upgraded to version 3, after a backup.
+- Plans: `derrick plan "…"` looks at a project, asks the model for a plan, checks it, rates its
+  risk and keeps it as a draft, without changing any file. `derrick plans list` and
+  `derrick plans show` show plans, `derrick plan --revise` answers a plan's questions, and
+  `derrick approve` and `derrick reject` decide on one. Approving doesn't carry out the plan:
+  Derrick can't yet. The database is upgraded to version 3, after a backup.
 
 ### Fixed
 

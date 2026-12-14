@@ -214,6 +214,8 @@ class Plan(Contract):
     order: tuple[StepId, ...] = Field(min_length=1)
     """The steps, in an order that respects their dependencies."""
     risks: tuple[StepRisk, ...] = Field(min_length=1)
+    warnings: tuple[ShortText, ...] = Field(default=(), max_length=20)
+    """What Derrick found worth telling the user about the project, such as Git being unusable."""
     status: PlanStatus = PlanStatus.DRAFT
     created_at: AwareDatetime = Field(default_factory=utc_now)
     decided_at: AwareDatetime | None = None

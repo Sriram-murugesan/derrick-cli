@@ -30,6 +30,8 @@ _NAMES = {
     "run_command": "Run",
     "git": "Git",
     "remember": "Remember",
+    "inspect_repository": "Look at the project",
+    "submit_plan": "Propose a plan",
 }
 _DECISIONS = {
     "y": PermissionDecision.ALLOW_ONCE,

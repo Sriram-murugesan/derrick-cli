@@ -106,7 +106,7 @@ def make_plan(workspace: Path, task_id: str = "t", **fields: Any) -> Plan:
     assert not isinstance(checked, tuple)
     return Plan(
         workspace=workspace,
-        session_id="s",
+        session_id=fields.pop("session_id", f"s-{task_id}"),  # one session for each task
         task_id=task_id,
         model=ModelRef(provider="p", model="m"),
         git=None,
@@ -293,8 +293,70 @@ class TestStore:
         second = await store.save(make_plan(workspace, created_at=NOW + timedelta(seconds=1)))
         assert (second.version, second.supersedes) == (2, first.id)
         assert (await store.get(first.id)).status is PlanStatus.SUPERSEDED
-        assert (await store.get(other.id)).status is PlanStatus.DRAFT  # another task's
+        assert (await store.get(other.id)).status is PlanStatus.DRAFT  # another session's
         assert await store.latest_for_task("t") == second
+
+    async def test_a_revision_replaces_the_sessions_draft(
+        self, database: Database, workspace: Path
+    ) -> None:
+        """Revising is a later task in the same session. Each version is kept."""
+        store = PlanStore(database, Clock())
+        first = await store.save(make_plan(workspace, session_id="s"))
+        second = await store.save(
+            make_plan(workspace, task_id="t2", session_id="s", created_at=NOW + timedelta(1))
+        )
+        third = await store.save(
+            make_plan(workspace, task_id="t3", session_id="s", created_at=NOW + timedelta(2))
+        )
+        assert [(plan.version, plan.supersedes) for plan in (first, second, third)] == [
+            (1, None),
+            (2, first.id),
+            (3, second.id),
+        ]
+        statuses = [plan.status for plan in await store.for_workspace(workspace)]
+        assert statuses == [PlanStatus.DRAFT, PlanStatus.SUPERSEDED, PlanStatus.SUPERSEDED]
+
+    async def test_a_failed_revision_keeps_the_draft(
+        self, database: Database, workspace: Path
+    ) -> None:
+        store = PlanStore(database, Clock())
+        first = await store.save(make_plan(workspace, session_id="s"))
+        clash = make_plan(workspace, task_id="t2", session_id="s").model_copy(
+            update={"id": first.id}
+        )
+        with pytest.raises(PlanError, match="couldn't be saved"):
+            await store.save(clash)
+        assert (await store.get(first.id)).status is PlanStatus.DRAFT
+
+    async def test_finding_by_the_start_of_an_id(
+        self, database: Database, workspace: Path
+    ) -> None:
+        store = PlanStore(database, Clock())
+        one = await store.save(make_plan(workspace).model_copy(update={"id": "ab12"}))
+        await store.save(make_plan(workspace, task_id="u").model_copy(update={"id": "ab34"}))
+        assert await store.find("ab12") == one
+        assert await store.find("ab1") == one
+        with pytest.raises(PlanError, match="more than one plan starts with 'ab'"):
+            await store.find("ab")
+        with pytest.raises(PlanError, match="there is no plan 'cd'"):
+            await store.find("cd")
+        with pytest.raises(PlanError, match="no plan '%'"):
+            await store.find("%")  # not a wildcard
+        with pytest.raises(PlanError, match="say which plan"):
+            await store.find("")
+
+    async def test_warnings_are_kept(self, database: Database, workspace: Path) -> None:
+        store = PlanStore(database, Clock())
+        saved = await store.save(make_plan(workspace, warnings=("Git couldn't be used.",)))
+        assert (await store.find(saved.id)).warnings == ("Git couldn't be used.",)
+
+    async def test_plans_kept_before_warnings_still_load(
+        self, database: Database, workspace: Path
+    ) -> None:
+        saved = await PlanStore(database, Clock()).save(make_plan(workspace))
+        document = saved.model_dump(mode="json")
+        del document["warnings"]
+        assert Plan.model_validate(document).warnings == ()
 
     async def test_only_drafts_are_saved(self, database: Database, workspace: Path) -> None:
         store = PlanStore(database, Clock())
@@ -465,6 +527,8 @@ class TestSubmitPlan:
         assert f"Saved plan {plan.id} (version 1)" in text
         assert "It expires on 2026-12-21" in text
         assert "isn't a Git repository" in text
+        assert len(plan.warnings) == 1  # kept, to show the user too
+        assert "isn't a Git repository" in plan.warnings[0]
 
     async def test_problems_are_reported_and_nothing_is_saved(self, tools: Tools) -> None:
         bad = draft(steps=[step(files=[{"path": "missing.py", "change": "modify"}])])

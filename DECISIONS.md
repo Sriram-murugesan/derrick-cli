@@ -315,6 +315,18 @@ expires is marked `expired` the next time plans are read, and plans are never de
 can approve or reject a plan, but no tool can, so only the user decides. `inspect_repository` is
 offered to chat tasks too, since it only reads, as the other reading tools do.
 
+## 066: Plans are made and decided on from the terminal
+`derrick plan` runs a planning task and shows the plan as Derrick kept it, not the model's account
+of it, since only the kept plan was checked. `--revise` continues the plan's own session, so the
+model sees its earlier plan and the answers, and a plan now replaces the draft from the same
+session rather than the same task. The old version stays as `superseded`, and a failed revision
+leaves the draft as it was. Warnings about the project are kept with the plan, so they can be shown
+later. `derrick approve` and `derrick reject` use only the database: nothing that could act is
+started. The plan store still decides what may be approved, so `--yes` skips only the question,
+and without a terminal `--yes` is required. Plan IDs can be shortened, but only to a start that
+matches one plan. Reading a file that may hold secrets is asked about in a terminal, and refused
+without one, as in `derrick run`.
+
 ## Open questions
 
 - **Ollama's `truncate` and `shift` options** should make prompts that are too long fail instead

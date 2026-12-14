@@ -111,12 +111,15 @@ It gets the planning instructions, and may only look: every tool that needs anyt
 3. `submit_plan` looks at the project again, then checks the plan against what it finds, without a
    model. If there are problems, nothing is saved and the model is told all of them. After three
    such plans in a task, no more are accepted.
-4. Otherwise Derrick rates the risk itself and saves the plan as a draft, replacing that task's
-   earlier draft, which becomes `superseded`. Saving is one transaction and isn't interrupted by
+4. Otherwise Derrick rates the risk itself and saves the plan as a draft, replacing the draft
+   from the same session, which becomes `superseded`. Revising a plan is a new planning task in the
+   plan's session, so the model sees the conversation, and each version is kept. Saving is one transaction and isn't interrupted by
    cancelling, so a plan is saved whole or not at all.
 
 Only the user can approve or reject a plan, through `engine.plans`; no tool does it. Approving
-grants no permission. A draft nobody approves becomes `expired` after seven days. It stays stored,
+grants no permission. `derrick approve` and `derrick reject` open only the database, so they start
+no model, tool or runtime. The store decides whether a plan may be approved; `--yes` only skips
+asking to confirm. A draft nobody approves becomes `expired` after seven days. It stays stored,
 like every plan: nothing deletes plans. Nothing runs plans yet.
 
 ### Running out of road

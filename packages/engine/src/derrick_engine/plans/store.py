@@ -49,10 +49,11 @@ class PlanStore:
         self._clock = clock
 
     async def save(self, plan: Plan) -> Plan:
-        """Keep a new draft, replacing any earlier draft from the same task.
+        """Keep a new draft, replacing any earlier draft from the same session.
 
-        Returns the plan as kept, numbered after the one it replaces. If saving fails, nothing
-        changes, and the earlier draft is still a draft.
+        A session is one planning conversation, so revising a plan replaces its draft, which is
+        kept as SUPERSEDED. Returns the plan as kept, numbered after the one it replaces. If saving
+        fails, nothing changes, and the earlier draft is still a draft.
         """
         if plan.status is not PlanStatus.DRAFT:
             raise PlanError("only a draft can be saved as a new plan")
@@ -64,7 +65,8 @@ class PlanStore:
                     old
                     for old in await self._load(
                         connection,
-                        (_plans.c.task_id == plan.task_id) & (_plans.c.status == PlanStatus.DRAFT),
+                        (_plans.c.session_id == plan.session_id)
+                        & (_plans.c.status == PlanStatus.DRAFT),
                     )
                     if old.workspace == plan.workspace
                 ]
@@ -88,6 +90,27 @@ class PlanStore:
         if not found:
             raise PlanError("there is no such plan, or it is damaged")
         return found[0]
+
+    async def find(self, id_start: str) -> Plan:
+        """A plan by its ID, or enough of the start of it to match only that plan."""
+        if not id_start:
+            raise PlanError("say which plan")
+        try:
+            async with self._engine.connect() as connection:
+                ids = (
+                    await connection.execute(
+                        select(_plans.c.id)
+                        .where(_plans.c.id.startswith(id_start, autoescape=True))
+                        .limit(2)
+                    )
+                ).all()
+        except SQLAlchemyError as exc:
+            raise PlanError(f"plans can't be read: {type(exc).__name__}") from None
+        if len(ids) > 1:
+            raise PlanError(f"more than one plan starts with {id_start!r}. Give more of its ID")
+        if not ids:
+            raise PlanError(f"there is no plan {id_start!r}")
+        return await self.get(ids[0].id)
 
     async def for_workspace(self, workspace: Path) -> Sequence[Plan]:
         """A workspace's plans, newest first."""

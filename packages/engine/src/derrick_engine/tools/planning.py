@@ -123,6 +123,7 @@ class SubmitPlan(Tool[SubmitPlanArguments]):
             draft=result.draft,
             order=result.order,
             risks=result.risks,
+            warnings=result.warnings,
             created_at=self._clock(),
         )
         try:
@@ -130,7 +131,7 @@ class SubmitPlan(Tool[SubmitPlanArguments]):
             saved = await asyncio.shield(self._plans.save(plan))
         except PlanError as exc:
             raise ToolError(str(exc)) from None
-        return ToolOutput(_describe(saved, result))
+        return ToolOutput(_describe(saved))
 
     def _reject(self, task_id: str) -> None:
         self._rejected[task_id] = self._rejected.get(task_id, 0) + 1
@@ -139,7 +140,7 @@ class SubmitPlan(Tool[SubmitPlanArguments]):
             self._rejected.popitem(last=False)
 
 
-def _describe(plan: Plan, checked: CheckedPlan) -> str:
+def _describe(plan: Plan) -> str:
     expires = expires_at(plan)
     lines = [
         f"Saved plan {plan.id} (version {plan.version}) as a draft for the user to approve"
@@ -147,7 +148,7 @@ def _describe(plan: Plan, checked: CheckedPlan) -> str:
         f"Overall risk, worked out by Derrick: {plan.risk.value}.",
         "Steps, in order: " + ", ".join(plan.order),
         *(f"- {risk.step}: {risk.level.value} ({'; '.join(risk.reasons)})" for risk in plan.risks),
-        *(f"Warning: {warning}" for warning in checked.warnings),
+        *(f"Warning: {warning}" for warning in plan.warnings),
     ]
     if plan.has_blocking_questions:
         lines.append(
