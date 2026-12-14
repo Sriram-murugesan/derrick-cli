@@ -17,6 +17,7 @@ from derrick_engine.execution import ExecutionManager, Undo, create_tools
 from derrick_engine.instructions import InstructionApprovals
 from derrick_engine.memory import MemoryStore
 from derrick_engine.permissions import PermissionManager
+from derrick_engine.plans import PlanStore
 from derrick_engine.providers import ModelRouter, create_router
 from derrick_engine.runtime import AgentRuntime
 from derrick_engine.sandbox import Sandbox, remember_secrets
@@ -37,6 +38,8 @@ class Engine:
     sessions: SessionStore
     approvals: InstructionApprovals
     memory: MemoryStore
+    plans: PlanStore
+    """Plans that tasks proposed. Only the user may approve or reject one."""
     undo: Undo
     sandbox: Sandbox | None
     """None if commands can't run here."""
@@ -98,7 +101,8 @@ async def open_engine(config: Config, origin: TaskOrigin) -> AsyncGenerator[Engi
         approvals = await InstructionApprovals.load(database)
         sessions = SessionStore(database, origin)
         memory = MemoryStore(database)
-        tools = create_tools(sandbox, memory)
+        plans = PlanStore(database)
+        tools = create_tools(sandbox, memory, plans)
         audit = AuditLog(database)
         checkpoints = Checkpoints(database, config.checkpoints, share_sensitive=share_sensitive)
         executor = ExecutionManager(
@@ -118,6 +122,7 @@ async def open_engine(config: Config, origin: TaskOrigin) -> AsyncGenerator[Engi
                 sessions=sessions,
                 approvals=approvals,
                 memory=memory,
+                plans=plans,
                 undo=Undo(
                     checkpoints=checkpoints, permissions=permissions, audit=audit, origin=origin
                 ),

@@ -13,6 +13,7 @@ from derrick_engine.config import CheckpointSettings
 from derrick_engine.contracts import TaskOrigin
 from derrick_engine.instructions import InstructionApprovals
 from derrick_engine.memory import MemoryStore
+from derrick_engine.plans import PlanStore
 from derrick_engine.sessions import SessionError, SessionStore
 from derrick_engine.storage import Database, StorageError, database
 
@@ -46,6 +47,24 @@ def look(path: Path) -> tuple[int, list[str], list[tuple[object, ...]]]:
 
 
 class TestUpgrade:
+    async def test_from_2_adds_plans(self, tmp_path: Path) -> None:
+        """A database as Derrick 1.0 left it: no plans yet, everything else kept."""
+        path = tmp_path / "derrick.db"
+        async with await Database.open(path) as db:
+            await MemoryStore(db).add(PROJECT, "we use tabs")
+        with sqlite3.connect(path) as connection:
+            connection.execute("DROP TABLE plans")
+            connection.execute("PRAGMA user_version = 2")
+        connection.close()
+        before = look(path)
+        async with await Database.open(path) as db:
+            assert [m.text for m in await MemoryStore(db).list(PROJECT)] == ["we use tabs"]
+            assert list(await PlanStore(db).for_workspace(PROJECT)) == []
+        version, tables, _ = look(path)
+        assert version == database.SCHEMA_VERSION == 3
+        assert set(tables) == set(before[1]) | {"plans"}
+        assert look(tmp_path / "derrick.db.2.backup")[:2] == before[:2]
+
     async def test_from_0_1(self, tmp_path: Path) -> None:
         path = make_old(tmp_path / "derrick.db")
         before = look(path)

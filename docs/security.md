@@ -151,7 +151,7 @@ Keep secrets out of your project where you can, in files named like `.env`.
 |---|---|---|
 | Settings | `~/.config/derrick/config.yaml` | Readable as an ordinary file. It never holds keys |
 | API keys | Your system keychain | You, through the keychain |
-| Conversations, and what Derrick remembers about projects | `~/.local/share/derrick/derrick.db` | Only you |
+| Conversations, what Derrick remembers about projects, and plans | `~/.local/share/derrick/derrick.db` | Only you |
 | Audit log: every action, its arguments, whether it was allowed, and its result | the same database | Only you |
 | Checkpoints for undo | `~/.local/share/derrick/checkpoints/` | Only you |
 

@@ -40,6 +40,7 @@ permissions:
   # lets commands see them.
   filesystem.sensitive: ask
   network.access: ask
+  plan.propose: allow # saving a proposed plan as a draft; it changes no files
 
 sandbox:
   # Directories of programs that commands may use. System programs and well-known

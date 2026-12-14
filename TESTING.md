@@ -111,6 +111,11 @@ Exit codes are those of `derrick run`: 0 done, 1 failed, 2 wrong usage, 3 someth
 | A repository's Git settings can't make Derrick run anything; Git runs only in the sandbox, read-only, and never without it | `test_repository.py::test_hostile_git_settings_run_nothing`, `test_repository.py::test_a_filter_can_change_nothing`, `TestGitState.test_without_a_sandbox_git_is_never_run` |
 | Looking at a project reads no file that may hold secrets, follows no link, and runs nothing it finds | `test_repository.py::test_files_that_may_hold_secrets_are_never_read`, `test_repository.py::test_links_are_listed_but_never_followed`, `TestManifestsAreReadSafely`, `test_repository.py::test_unusual_names` |
 | Text from a project's files reaches the model only quoted, cleaned and bounded | `TestText`, `TestSummary`, `test_repository.py::test_injection_and_secrets_in_manifests` |
+| A planning task can't change files or run commands, whatever the config says, and only it can propose a plan | `test_plans.py::TestPermissions`, `test_planning.py::test_changing_anything_is_refused` |
+| Every proposed plan is checked against a fresh look at the project, and a plan with problems is never saved | `TestSubmitPlan.test_checked_against_a_fresh_look`, `TestSubmitPlan.test_problems_are_reported_and_nothing_is_saved`, `test_planning.py::test_from_goal_to_draft` |
+| Text in a project never becomes instructions for a planning task | `test_planning.py::test_project_text_never_becomes_instructions` |
+| A plan is saved whole or not at all, even when cancelled, and an earlier draft survives a failed save | `TestSubmitPlan.test_cancelled_while_saving_keeps_a_whole_plan`, `TestStore.test_failed_save_keeps_the_earlier_draft`, `TestStore.test_a_plan_changed_meanwhile_is_not_overwritten` |
+| No tool can approve a plan, and plans are never deleted | `TestStore.test_nothing_is_ever_deleted`, `test_planning.py::test_from_goal_to_draft` |
 | Secret removal can't be made slow by hostile input | `test_secrets.py::TestSpeed` |
 | The private logo and other private files are never packaged | `test_package.py::test_nothing_private_is_published` |
 

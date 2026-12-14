@@ -295,6 +295,7 @@ class TestAvailability:
             "read_file",
             "edit_file",
             "write_file",
+            "inspect_repository",  # looks without Git when there is no sandbox
         ]
         result = await harness.call("run_command", {"command": "echo hi"})
         assert "no tool called" in (result.error or "")

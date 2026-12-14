@@ -16,6 +16,8 @@ CONTRACTS_MAY_IMPORT = sys.stdlib_module_names | {"pydantic"}
 # Plans are only proposals, so planning can't run tools, call models or decide permissions.
 MUST_NOT_IMPORT = {
     "planning": {"execution", "host", "permissions", "providers", "runtime", "tools"},
+    # Keeping plans can't run anything either, and the model reaches it only through a tool.
+    "plans": {"execution", "host", "permissions", "providers", "runtime", "tools"},
 }
 # Looking at a project only reads it, through the sandbox.
 MAY_ONLY_IMPORT = {"repository": {"contracts", "sandbox"}}
@@ -121,6 +123,11 @@ def test_engine_follows_dependency_rules() -> None:
         ),
         ({"repository/a.py": "from derrick_engine import planning"}, "repository may not import"),
         ({"repository/a.py": "from ..providers import x"}, "repository may not import"),
+        (
+            {"plans/a.py": "from derrick_engine.tools import x"},
+            "plans may not import derrick_engine.tools",
+        ),
+        ({"plans/a.py": "from derrick_engine import runtime"}, "plans may not import"),
         (
             {
                 "runtime/a.py": "from derrick_engine.tools import x",

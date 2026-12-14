@@ -53,6 +53,15 @@ class TaskOrigin(StrEnum):
     BROWSER = "browser"
 
 
+class TaskPurpose(StrEnum):
+    """What a task is for. Decides, with its origin, which tools it may use."""
+
+    CHAT = "chat"
+    """Help with the project, using any tool the user allows."""
+    PLAN = "plan"
+    """Propose a plan. Can only look at the project, never change it or run commands."""
+
+
 class TaskLimits(Contract):
     max_iterations: int = Field(default=50, ge=1, le=1000)
     """Model calls allowed before the task fails."""
@@ -66,6 +75,7 @@ class AgentTask(Contract):
     model: ModelRef
     origin: TaskOrigin
     """Set by the host process. Never taken from a client message."""
+    purpose: TaskPurpose = TaskPurpose.CHAT
     workspace: Path | None = None
     """The directory file tools are confined to. None means no file access."""
     limits: TaskLimits = TaskLimits()

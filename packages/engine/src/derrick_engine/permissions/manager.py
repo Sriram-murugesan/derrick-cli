@@ -10,6 +10,7 @@ from derrick_engine.contracts import (
     Permission,
     PermissionDecision,
     TaskOrigin,
+    TaskPurpose,
     ToolDefinition,
 )
 
@@ -25,7 +26,16 @@ _FILES = frozenset(
         Permission.FILESYSTEM_SENSITIVE,
     }
 )
-_NEEDS_WORKSPACE = _FILES | {Permission.PROCESS_EXECUTE, Permission.MEMORY_WRITE}
+_NEEDS_WORKSPACE = _FILES | {
+    Permission.PROCESS_EXECUTE,
+    Permission.MEMORY_WRITE,
+    Permission.PLAN_PROPOSE,
+}
+# A plan task only looks, so it may use nothing else, whatever the config says. Reading what may
+# be secret is still asked about each time.
+_FOR_PLANS = frozenset(
+    {Permission.FILESYSTEM_READ, Permission.FILESYSTEM_SENSITIVE, Permission.PLAN_PROPOSE}
+)
 # Memories are obeyed, so the user must approve the text of each one. What can't be undone,
 # and reading what may be secret, must be approved each time too.
 _ALWAYS_ASK = frozenset(
@@ -75,6 +85,10 @@ class PermissionManager:
         if task.origin is TaskOrigin.BROWSER and needed & _NEVER_FOR_BROWSER:
             return PermissionRule.DENY
         if task.workspace is None and needed & _NEEDS_WORKSPACE:
+            return PermissionRule.DENY
+        if task.purpose is TaskPurpose.PLAN and needed - _FOR_PLANS:
+            return PermissionRule.DENY
+        if task.purpose is not TaskPurpose.PLAN and Permission.PLAN_PROPOSE in needed:
             return PermissionRule.DENY
         return self.configured_rule(tool)
 

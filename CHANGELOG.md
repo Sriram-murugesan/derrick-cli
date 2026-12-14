@@ -7,6 +7,12 @@ same version.
 
 ## Unreleased
 
+### Added
+
+- The engine can plan: a planning task looks at a project, asks the model for a plan, checks it,
+  rates its risk and saves it as a draft, without changing any file. There is no command for it
+  yet. The database is upgraded to version 3, after a backup.
+
 ### Fixed
 
 - A provider's limit per minute, such as Groq's on its free plan, was taken for credits that are

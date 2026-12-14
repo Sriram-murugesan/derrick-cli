@@ -49,6 +49,7 @@ Each is a package in `derrick_engine`.
 | `events` | Delivering events to interfaces | Event types, which are contracts |
 | `planning` | Checking a proposed plan, rating each step's risk, when a draft expires | Running plans, or asking a model |
 | `repository` | Looking at a project: its files, Git state, languages, manifests and tests | Changing it, or running what it finds |
+| `plans` | Keeping plans: drafts, newer versions, expiry, the user's decision | Checking or running them |
 
 ### Dependency rules
 
@@ -61,8 +62,8 @@ Each is a package in `derrick_engine`.
 6. Only `execution` creates a `ToolContext`, so nothing else can run a tool.
 7. Interfaces start the engine with `host.open_engine`, and never import `execution`, `permissions`,
    `providers` or `tools`.
-8. `planning` never imports `execution`, `host`, `permissions`, `providers`, `runtime` or `tools`:
-   it only checks plans and can't run anything.
+8. `planning` and `plans` never import `execution`, `host`, `permissions`, `providers`, `runtime` or
+   `tools`: they only check and keep plans, and can't run anything.
 9. `repository` imports only `contracts` and `sandbox`. It runs Git only in the sandbox, read-only,
    and never runs it without one.
 
@@ -96,6 +97,27 @@ pending ─► running ◄─► waiting_for_permission
 ```
 
 Any unfinished task can also fail or be cancelled.
+
+### Planning tasks
+
+A task's `purpose` is `chat` unless an interface asks for `plan`. A planning task needs a workspace.
+It gets the planning instructions, and may only look: every tool that needs anything but
+`filesystem.read`, `filesystem.sensitive` or `plan.propose` is refused, whatever the config says.
+
+1. The model calls `inspect_repository`, which returns a bounded summary of the project. Text from
+   the project is quoted as data.
+2. It reads what it needs and proposes a plan with `submit_plan`, the only way to propose one. A
+   model that can't call tools can't plan.
+3. `submit_plan` looks at the project again, then checks the plan against what it finds, without a
+   model. If there are problems, nothing is saved and the model is told all of them. After three
+   such plans in a task, no more are accepted.
+4. Otherwise Derrick rates the risk itself and saves the plan as a draft, replacing that task's
+   earlier draft, which becomes `superseded`. Saving is one transaction and isn't interrupted by
+   cancelling, so a plan is saved whole or not at all.
+
+Only the user can approve or reject a plan, through `engine.plans`; no tool does it. Approving
+grants no permission. A draft nobody approves becomes `expired` after seven days. It stays stored,
+like every plan: nothing deletes plans. Nothing runs plans yet.
 
 ### Running out of road
 
@@ -165,8 +187,8 @@ The system message combines these, with earlier ones taking priority:
    user must approve each one's exact text.
 4. The workspace's, in `DERRICK.md`, if the user has approved its exact text.
 
-Agent-specific and task-specific instructions will be added when there is more than one kind of
-agent.
+A planning task also gets `instructions/planning.md`, right after Derrick's own. Agent-specific
+instructions will be added when there is more than one kind of agent.
 
 ## Tools
 
@@ -177,6 +199,8 @@ agent.
 | `edit_file`, `write_file` | `filesystem.write` | Asks, showing the difference |
 | `run_command` | `process.execute`, `filesystem.destroy` | Asks. Only exists if the sandbox works |
 | `remember` | `memory.write` | Always asks, whatever the config says |
+| `inspect_repository` | `filesystem.read` | Allowed. Uses Git only if the sandbox works |
+| `submit_plan` | `plan.propose` | Allowed, only in planning tasks. Saves a draft and changes no file |
 
 `search_files` and `git` run programs without asking, so they get a stricter sandbox in which even the
 workspace is read-only. A repository's own Git settings can make Git run anything.
@@ -188,6 +212,7 @@ or the files can't be saved, it doesn't run.
 ### How permission is decided
 
 1. Browser tasks can never use files or commands, and tasks without a workspace have none to use.
+   Planning tasks can only read and propose a plan, and only planning tasks can propose one.
    Config can't change this.
 2. The user's config says allow, ask or deny. If a tool needs several permissions, the strictest
    rule wins.
@@ -312,6 +337,7 @@ In `derrick_engine.contracts`. Unknown fields are rejected, and objects are immu
 | `ExecutionResult` | A tool's outcome | Output is always marked untrusted |
 | `PlanDraft` | A plan as a model proposes it | Paths must stay inside the project and out of `.git` |
 | `Plan` | A checked plan and its status | Illegal status changes raise an error. Approval never grants permissions, and is refused while a question blocks it |
+| `TaskPurpose` | Whether a task chats or plans | Defaults to chat, so older commands mean the same |
 | `RepositoryProfile` | What looking at a project found | Its `facts` are what plans are checked against. Text from the project is cleaned and bounded |
 
 The interface for individual tools is `derrick_engine.tools.Tool`.

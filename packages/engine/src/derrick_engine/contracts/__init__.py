@@ -98,6 +98,7 @@ from derrick_engine.contracts.task import (
     InvalidTaskTransitionError,
     TaskLimits,
     TaskOrigin,
+    TaskPurpose,
     TaskStatus,
 )
 from derrick_engine.contracts.tools import (
@@ -175,6 +176,7 @@ __all__ = [
     "TaskFailed",
     "TaskLimits",
     "TaskOrigin",
+    "TaskPurpose",
     "TaskStarted",
     "TaskStatus",
     "TextDelta",

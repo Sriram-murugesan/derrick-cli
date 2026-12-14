@@ -30,6 +30,8 @@ class Permission(StrEnum):
     BROWSER_READ = "browser.read"
     BROWSER_INTERACT = "browser.interact"
     MEMORY_WRITE = "memory.write"
+    PLAN_PROPOSE = "plan.propose"
+    """Save a proposed plan as a draft. Changes nothing in the project, and allows nothing."""
 
 
 class ToolDefinition(Contract):

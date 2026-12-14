@@ -23,17 +23,20 @@ from derrick_engine.contracts import (
 )
 from derrick_engine.memory import MemoryStore
 from derrick_engine.permissions import DecidedBy, PermissionManager
+from derrick_engine.plans import PlanStore
 from derrick_engine.sandbox import Sandbox, Workspace, WorkspaceError, remove_secrets
 from derrick_engine.storage import AuditDecision, AuditEntry, AuditLog
 from derrick_engine.tools import (
     EditFile,
     FindFiles,
     Git,
+    InspectRepository,
     ListFiles,
     ReadFile,
     Remember,
     RunCommand,
     SearchFiles,
+    SubmitPlan,
     Tool,
     ToolContext,
     ToolError,
@@ -47,14 +50,21 @@ logger = logging.getLogger(__name__)
 MAX_SUBJECT = 200
 
 
-def create_tools(sandbox: Sandbox | None, memory: MemoryStore | None = None) -> ToolRegistry:
-    """The built-in tools. Without a sandbox, none that run programs."""
-    registry = ToolRegistry([ListFiles(), FindFiles(), ReadFile(), EditFile(), WriteFile()])
+def create_tools(
+    sandbox: Sandbox | None, memory: MemoryStore | None = None, plans: PlanStore | None = None
+) -> ToolRegistry:
+    """The built-in tools. Without a sandbox, none that run programs, though looking at a
+    project still works, without Git."""
+    registry = ToolRegistry(
+        [ListFiles(), FindFiles(), ReadFile(), EditFile(), WriteFile(), InspectRepository(sandbox)]
+    )
     if sandbox is not None:
         for tool in (SearchFiles(sandbox), Git(sandbox), RunCommand(sandbox)):
             registry.register(tool)
     if memory is not None:
         registry.register(Remember(memory))
+    if plans is not None:
+        registry.register(SubmitPlan(sandbox, plans))
     return registry
 
 
@@ -142,7 +152,7 @@ class ExecutionManager:
             run = self._run(
                 tool,
                 arguments,
-                ToolContext(workspace, lambda text: context.progress(remove_secrets(text))),
+                ToolContext(workspace, lambda text: context.progress(remove_secrets(text)), task),
                 definition,
             )
             if (

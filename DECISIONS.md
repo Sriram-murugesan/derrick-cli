@@ -299,6 +299,22 @@ uncommitted changes aren't known, rather than that there is no repository. Test 
 manifests are only reported, never run. Files that may hold secrets are listed but never read, and
 anything taken from the project's files is quoted, with control codes shown and secrets removed.
 
+## 065: A planning task proposes a plan and changes nothing
+A task's purpose is chat or plan, and it defaults to chat, so commands from older interfaces still
+mean the same and their schema version stays 1. A planning task may only read the project and
+propose a plan: the permission manager refuses every other tool, whatever the config allows, so a
+mistaken config can't let planning change files or run commands. Reading a sensitive file still
+asks. A plan can only be proposed by calling `submit_plan`, because a tool call has a schema every
+provider understands; Derrick doesn't parse plans out of text. The schema is written out without
+references, which some providers don't follow. Proposing needs `plan.propose`, allowed by default
+because saving a draft changes nothing and grants nothing; the config can deny it. Each plan is
+checked against a fresh look at the project, not the one the model saw. A model gets three tries a
+task, so a model that keeps failing can't loop. Plans are kept as whole documents in a `plans`
+table (database version 3); steps get a table of their own when Derrick runs them. A draft that
+expires is marked `expired` the next time plans are read, and plans are never deleted. The store
+can approve or reject a plan, but no tool can, so only the user decides. `inspect_repository` is
+offered to chat tasks too, since it only reads, as the other reading tools do.
+
 ## Open questions
 
 - **Ollama's `truncate` and `shift` options** should make prompts that are too long fail instead
