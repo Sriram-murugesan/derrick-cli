@@ -7,7 +7,7 @@ cleaned before it is shown, and anything that looks like a secret is removed aga
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 
-from derrick_engine.contracts import Plan, PlanStatus, RiskLevel
+from derrick_engine.contracts import Plan, PlanStatus, RiskLevel, StepRun, StepStatus, StepUndone
 from derrick_engine.planning import expires_at
 from derrick_engine.sandbox import remove_secrets
 from rich.console import Group, RenderableType
@@ -21,6 +21,15 @@ STATUS_STYLES = {
     PlanStatus.DRAFT: "yellow",
     PlanStatus.APPROVED: "green",
     PlanStatus.REJECTED: "red",
+    PlanStatus.IN_PROGRESS: "cyan",
+    PlanStatus.COMPLETED: "green",
+}
+STEP_STYLES = {
+    StepStatus.RUNNING: "cyan",
+    StepStatus.VERIFYING: "bold cyan",
+    StepStatus.DONE: "green",
+    StepStatus.FAILED: "red",
+    StepStatus.BLOCKED: "yellow",
 }
 _CHANGES = {"modify": "change", "create": "create", "delete": "delete"}
 
@@ -39,6 +48,36 @@ def status(plan: Plan) -> Text:
 
 def risk(level: RiskLevel) -> Text:
     return Text(level.value, RISK_STYLES[level])
+
+
+def step_style(status: StepStatus) -> str:
+    return STEP_STYLES.get(status, "dim")
+
+
+def progress_table(plan: Plan, runs: Sequence[StepRun]) -> RenderableType:
+    """How carrying out a plan has got on, step by step."""
+    titles = {step.id: step.title for step in plan.draft.steps}
+    table = Table(box=None, pad_edge=False)
+    for heading in ("", "Step", "Status", "Attempts", "Note"):
+        table.add_column(heading)
+    for number, run in enumerate(runs, 1):
+        state = Text(run.status.value, step_style(run.status))
+        if run.out_of_scope:
+            state.append(", changed other files", "bold yellow")
+        if run.undone is StepUndone.PARTLY:
+            state.append(", partly undone", "bold yellow")
+        elif run.undone is StepUndone.COMPLETELY:
+            state.append(", undone", "dim")
+        table.add_row(
+            f"{number}.",
+            Text(f"{safe(titles.get(run.step_id, run.step_id))} [{safe(run.step_id)}]"),
+            state,
+            str(run.attempts) if run.attempts else "",
+            Text(safe(run.note or ""), "dim"),
+        )
+    title = Text(f"Plan {short_id(plan)}: ", "bold")
+    title.append_text(status(plan))
+    return Group(title, table)
 
 
 def plans_table(plans: Sequence[Plan]) -> Table:

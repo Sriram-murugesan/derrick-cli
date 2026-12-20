@@ -49,8 +49,8 @@ Each is a package in `derrick_engine`.
 | `events` | Delivering events to interfaces | Event types, which are contracts |
 | `planning` | Checking a proposed plan, rating each step's risk, when a draft expires | Running plans, or asking a model |
 | `repository` | Looking at a project: its files, Git state, languages, manifests and tests | Changing it, or running what it finds |
-| `plans` | Keeping plans: drafts, newer versions, expiry, the user's decision, how each step went | Checking or running them |
-| `runs` | Carrying out an approved plan, a step at a time, and recording what each step changed | Running tools, or deciding about permissions or steps |
+| `plans` | Keeping plans: drafts, newer versions, expiry, the user's decision, how each step and attempt went | Checking or running them |
+| `runs` | Carrying out an approved plan, a step at a time, recording what each step changed, and undoing a step when the user asks | Running tools, restoring files itself, or deciding about permissions or steps |
 
 ### Dependency rules
 
@@ -69,7 +69,8 @@ Each is a package in `derrick_engine`.
    and never runs it without one.
 10. `runs` imports only `checkpoints`, `contracts`, `plans`, `repository`, `runtime`, `sandbox` and
     `storage`. It starts tasks with `StartTask` and follows their events, as an interface does, so
-    it can't run a tool or decide a permission itself.
+    it can't run a tool or decide a permission itself. It undoes a step only through the
+    `Restorer` it is given, which only the user's choice reaches.
 
 `tests/unit/test_architecture.py` enforces these. Also, the engine never prints: in the
 native host, stdout carries the protocol. Ruff enforces that.
@@ -129,7 +130,7 @@ like every plan: nothing deletes plans.
 ### Carrying out a plan
 
 `engine.runs` carries out an approved plan one step at a time, in the order the plan was checked
-in. There is no command for it yet.
+in. `derrick plans run ID` does it from a terminal, asking before each step and after it.
 
 1. Before each step, Derrick looks at the project again. If its latest commit has changed, or a
    file the plan changes was changed by something other than the plan's own steps, it refuses.
@@ -153,9 +154,41 @@ A step can fail `MAX_STEP_FAILURES` (3) times, then only be skipped or the plan 
 attempts where the model had its chance count: it said the step failed, stopped without saying,
 ran out of turns or time, or the user said it wasn't done. A refusal, the user stopping it, or a
 failure of Derrick or the provider doesn't count. A step left running when Derrick stopped is
-recorded as interrupted, with what it changed, the next time the plan is opened. Only one process
-at a time can carry out a plan, and every change to a step is refused if something else changed it
-first.
+recorded as interrupted, with what it changed, the next time the plan is opened, and is never
+taken to be done, even if the model had said so. Only one process at a time can carry out a plan,
+and every change to a step is refused if something else changed it first.
+
+Every attempt at a step is recorded with its session (`plan_attempts`), in the same transaction
+that starts it, so that everything the step changed can be found again from the checkpoints.
+
+### Undoing a step
+
+The user can undo the step waiting for their decision, never one they confirmed. Undo is a user
+action, not a tool: it goes through `execution.Undo`, so it is refused outside the terminal or if
+the config denies writing files, and it is in the audit log before anything changes. `runs`
+reaches it through its own `Restorer` interface, so it still doesn't import `execution`.
+
+1. Every checkpoint from every attempt at the step is combined into one change per file: from how
+   the file was before the step first touched it, which is how earlier steps left it, to how the
+   step last left it. Paths already undone are left out. The user can also undo only the files the
+   step doesn't name.
+2. If any of those checkpoints has expired, or a file the step is recorded as changing isn't in
+   them, nothing is undone or offered.
+3. Every file is looked at before anything changes. A file is marked as changed since if it isn't
+   as the step left it, if something else changed it between two of the step's operations, or if
+   an operation that changed it was interrupted, since then what it holds isn't known to be the
+   step's. Those are left alone unless the user chooses, and confirms, to lose what changed them.
+4. After the user chooses, everything is looked at again. If anything differs from what they were
+   shown, nothing is undone. Each file is checked once more just before it is changed.
+5. The audit log records the plan, step, attempt sessions, files, what had changed since, what was
+   interrupted, and the user's choice, before any file changes. What was put back is marked in its
+   checkpoints, so it is never undone twice.
+6. The step records whether it was undone `completely` or `partly`, and which files were left. A
+   step being checked becomes `blocked`; a failed or blocked one stays as it was. Its failures
+   don't change: the user can retry or skip it.
+
+While a plan is being carried out, chat's `/undo` refuses a change one of its steps made, and says
+to use `derrick plans run`. Skipping it would undo something older underneath it instead.
 
 ### Running out of road
 
@@ -380,7 +413,8 @@ In `derrick_engine.contracts`. Unknown fields are rejected, and objects are immu
 | `Plan` | A checked plan and its status | Illegal status changes raise an error. Approval never grants permissions, and is refused while a question blocks it |
 | `TaskPurpose` | Whether a task chats, plans, or carries out a step | Defaults to chat, so older commands mean the same |
 | `StepScope` | The step an execute task carries out | Limits what it may change. Only execute tasks have one, and they must |
-| `StepRun` | How carrying out a step is going | Every change raises its revision, so two can't overwrite each other |
+| `StepRun` | How carrying out a step is going | Every change raises its revision, so two can't overwrite each other. Says whether it was undone completely or partly |
+| `StepAttempt` | One attempt at a step, and its session | Recorded with the step's start, in one transaction, so none of what a step changed is lost to undo |
 | `RepositoryProfile` | What looking at a project found | Its `facts` are what plans are checked against. Text from the project is cleaned and bounded |
 
 The interface for individual tools is `derrick_engine.tools.Tool`.

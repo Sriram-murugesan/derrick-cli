@@ -9,6 +9,8 @@ from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
+from derrick_engine.checkpoints import Change, Checkpoint, CheckpointStatus
+from derrick_engine.checkpoints.checkpoints import _combine
 from derrick_engine.config import Config, PermissionRule
 from derrick_engine.contracts import (
     MAX_STEP_FAILURES,
@@ -34,10 +36,10 @@ from derrick_engine.instructions import load_system_message
 from derrick_engine.memory import MemoryStore
 from derrick_engine.permissions import PermissionManager
 from derrick_engine.plans import PlanError, PlanStore, StepStore
-from derrick_engine.runs import Decision, RunError
+from derrick_engine.runs import Decision, Progress, RunError, plan_guard
 from derrick_engine.runs.runner import _Attempt, _decide, _judge, _prompt
 from derrick_engine.runtime import AgentRuntime, CommandError
-from derrick_engine.sandbox import Sandbox, Workspace
+from derrick_engine.sandbox import Entry, Sandbox, Workspace
 from derrick_engine.storage import Database
 from derrick_engine.tools import FinishStep, ToolContext, ToolError
 from sqlalchemy import text
@@ -561,3 +563,153 @@ def test_step_runs_check_transitions() -> None:
         run.with_status(StepStatus.DONE, NOW)
     later = run.with_status(StepStatus.RUNNING, NOW + timedelta(1), note="same")
     assert (later.revision, later.status) == (1, StepStatus.RUNNING)
+
+
+class TestAttempts:
+    async def running(self, database: Database, workspace: Path) -> tuple[StepStore, StepRun]:
+        plan = await approved(database, workspace)
+        store = StepStore(database, Clock())
+        _, (run,) = await store.start(plan.id)
+        return store, run
+
+    def started(self, run: StepRun, session: str) -> StepRun:
+        ready = (
+            run.with_status(StepStatus.READY, NOW) if run.status is not StepStatus.READY else run
+        )
+        return ready.with_status(
+            StepStatus.RUNNING, NOW, session_id=session, attempts=run.attempts + 1
+        )
+
+    async def test_each_attempt_is_recorded_with_its_session(
+        self, database: Database, workspace: Path
+    ) -> None:
+        store, run = await self.running(database, workspace)
+        first = await store.begin_attempt(run, self.started(run, "one"))
+        failed = first.with_status(StepStatus.FAILED, NOW)
+        await store.change(first, failed)
+        retried = failed.with_status(StepStatus.READY, NOW)
+        await store.change(failed, retried)
+        await store.begin_attempt(retried, self.started(retried, "two"))
+        attempts = await store.attempts(run.plan_id, run.step_id)
+        assert [(a.number, a.session_id) for a in attempts] == [(1, "one"), (2, "two")]
+        found = await store.attempt_in("two")
+        assert found is not None and found[1] == attempts[1]
+        assert found[0].id == run.plan_id
+        assert await store.attempt_in("unknown") is None
+
+    async def test_an_attempt_and_its_step_are_saved_together(
+        self, database: Database, workspace: Path
+    ) -> None:
+        store, run = await self.running(database, workspace)
+        await store.change(run, run.with_status(StepStatus.READY, NOW))  # meanwhile
+        with pytest.raises(PlanError, match="changed by something else"):
+            await store.begin_attempt(run, self.started(run, "one"))
+        assert await store.attempts(run.plan_id, run.step_id) == []
+        assert await store.attempt_in("one") is None
+
+    async def test_an_attempt_must_start_the_step(
+        self, database: Database, workspace: Path
+    ) -> None:
+        store, run = await self.running(database, workspace)
+        with pytest.raises(ValueError, match="an attempt starts a step running"):
+            await store.begin_attempt(run, run.with_status(StepStatus.READY, NOW))
+
+
+class TestUndoGuard:
+    async def test_only_plans_being_carried_out(self, database: Database, workspace: Path) -> None:
+        plan = await approved(database, workspace)
+        store = StepStore(database, Clock())
+        _, (run,) = await store.start(plan.id)
+        ready = run.with_status(StepStatus.READY, NOW)
+        await store.change(run, ready)
+        running = await store.begin_attempt(
+            ready, ready.with_status(StepStatus.RUNNING, NOW, session_id="sess", attempts=1)
+        )
+        guard = plan_guard(store)
+        assert await guard("chat") is None
+        refused = await guard("sess")
+        assert refused is not None
+        assert f"derrick plans run {plan.id[:8]}" in refused
+        await store.finish(
+            plan.id, PlanStatus.CANCELLED, [running.with_status(StepStatus.CANCELLED, NOW)]
+        )
+        assert await guard("sess") is None
+
+    async def test_unreadable_attempts_refuse(self, database: Database, workspace: Path) -> None:
+        store = StepStore(database, Clock())
+        async with database.engine.begin() as connection:
+            await connection.execute(
+                text("INSERT INTO plan_attempts VALUES ('sess', 'p', 's1', 0, 'not a time')")
+            )
+        refused = await plan_guard(store)("sess")
+        assert refused is not None and "can't be told" in refused
+
+
+class TestCombining:
+    def entry(self, content: str) -> Entry:
+        return Entry(kind="file", mode=0o644, content=content)
+
+    def checkpoint(self, status: CheckpointStatus = CheckpointStatus.UNDOABLE) -> Checkpoint:
+        return Checkpoint(
+            operation_id="o",
+            task_id="t",
+            session_id="s",
+            workspace=Path("/w"),
+            tool="write_file",
+            subject="",
+            whole=False,
+            status=status,
+        )
+
+    def test_first_before_and_last_after(self) -> None:
+        a, b, c = self.entry("a"), self.entry("b"), self.entry("c")
+        combined = _combine(
+            "x",
+            [
+                (self.checkpoint(), Change(path="x", before=a, after=b)),
+                (self.checkpoint(), Change(path="x", before=b, after=c)),
+            ],
+        )
+        assert (combined.before, combined.after, combined.gap, combined.interrupted) == (
+            a,
+            c,
+            False,
+            False,
+        )
+
+    def test_something_else_changed_it_in_between(self) -> None:
+        a, b, c, d = (self.entry(x) for x in "abcd")
+        combined = _combine(
+            "x",
+            [
+                (self.checkpoint(), Change(path="x", before=a, after=b)),
+                (self.checkpoint(), Change(path="x", before=c, after=d)),
+            ],
+        )
+        assert combined.gap
+
+    def test_an_interrupted_operation(self) -> None:
+        a = self.entry("a")
+        combined = _combine(
+            "x",
+            [
+                (self.checkpoint(CheckpointStatus.OPEN), Change(path="x", before=a, after=None)),
+                (self.checkpoint(), Change(path="x", before=self.entry("z"), after=a)),
+            ],
+        )
+        assert combined.interrupted and not combined.gap  # nothing known to compare with
+
+
+class TestDeciding:
+    def test_the_step_waiting_for_the_user(self) -> None:
+        plan = make_plan(Path("/w"))
+        runs = [
+            StepRun(plan_id="p", step_id="s1", position=0, status=StepStatus.DONE),
+            StepRun(plan_id="p", step_id="s2", position=1, status=StepStatus.PENDING),
+        ]
+        assert Progress(plan, runs).deciding is None
+        for status in (StepStatus.VERIFYING, StepStatus.FAILED, StepStatus.BLOCKED):
+            runs[0] = runs[0].model_copy(update={"status": status})
+            assert Progress(plan, runs).deciding == runs[0]
+        runs[0] = runs[0].model_copy(update={"status": StepStatus.DONE, "out_of_scope": ("x",)})
+        assert Progress(plan, runs).deciding == runs[0]

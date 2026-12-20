@@ -2,7 +2,8 @@
 
 Starting a plan and creating its steps is one transaction, and so is every change. A change is
 refused if something else changed the same step first, so two processes can't both run a step.
-Nothing here deletes a step.
+Every attempt at a step is recorded with the session it ran in, so that everything a step changed
+can be found again, whichever attempt changed it. Nothing here deletes a step or an attempt.
 """
 
 from collections.abc import Callable, Sequence
@@ -17,6 +18,7 @@ from derrick_engine.contracts import (
     InvalidPlanTransitionError,
     Plan,
     PlanStatus,
+    StepAttempt,
     StepReport,
     StepRun,
     StepStatus,
@@ -38,6 +40,16 @@ _steps = Table(
     Column("revision", Integer, nullable=False),
     Column("session_id", String, index=True),
     Column("document", String, nullable=False),
+)
+
+_attempts = Table(
+    "plan_attempts",
+    metadata,
+    Column("session_id", String, primary_key=True),
+    Column("plan_id", String, nullable=False, index=True),
+    Column("step_id", String, nullable=False),
+    Column("number", Integer, nullable=False),
+    Column("started_at", String, nullable=False),
 )
 
 FINISHED = frozenset({PlanStatus.COMPLETED, PlanStatus.CANCELLED})
@@ -89,6 +101,61 @@ class StepStore:
         except SQLAlchemyError as exc:
             raise PlanError(f"the step couldn't be saved: {type(exc).__name__}") from None
         return new
+
+    async def begin_attempt(self, old: StepRun, new: StepRun) -> StepRun:
+        """Save a step that has started running, and record the attempt, all at once."""
+        if new.status is not StepStatus.RUNNING or new.session_id is None:
+            raise ValueError("an attempt starts a step running, in a session of its own")
+        attempt = StepAttempt(
+            plan_id=new.plan_id,
+            step_id=new.step_id,
+            session_id=new.session_id,
+            number=new.attempts,
+            started_at=new.updated_at,
+        )
+        try:
+            async with self._engine.begin() as connection:
+                await _replace(connection, old, new)
+                await connection.execute(
+                    insert(_attempts).values(
+                        **attempt.model_dump(exclude={"started_at"}),
+                        started_at=attempt.started_at.isoformat(),
+                    )
+                )
+        except SQLAlchemyError as exc:
+            raise PlanError(f"the step couldn't be started: {type(exc).__name__}") from None
+        return new
+
+    async def attempts(self, plan_id: str, step_id: str) -> list[StepAttempt]:
+        """Every attempt at a step, oldest first."""
+        query = (
+            select(_attempts)
+            .where((_attempts.c.plan_id == plan_id) & (_attempts.c.step_id == step_id))
+            .order_by(_attempts.c.number)
+        )
+        try:
+            async with self._engine.connect() as connection:
+                rows = (await connection.execute(query)).mappings().all()
+            return [StepAttempt.model_validate(dict(row)) for row in rows]
+        except SQLAlchemyError as exc:
+            raise PlanError(f"the attempts can't be read: {type(exc).__name__}") from None
+        except ValidationError:
+            raise PlanError("an attempt at this step is damaged") from None
+
+    async def attempt_in(self, session_id: str) -> tuple[Plan, StepAttempt] | None:
+        """The plan and attempt that ran in a session, if one did."""
+        query = select(_attempts).where(_attempts.c.session_id == session_id)
+        try:
+            async with self._engine.connect() as connection:
+                row = (await connection.execute(query)).mappings().first()
+                if row is None:
+                    return None
+                attempt = StepAttempt.model_validate(dict(row))
+                return await _plan(connection, attempt.plan_id), attempt
+        except SQLAlchemyError as exc:
+            raise PlanError(f"the attempts can't be read: {type(exc).__name__}") from None
+        except ValidationError:
+            raise PlanError("an attempt at a step is damaged") from None
 
     async def report(
         self, plan_id: str, step_id: str, session_id: str, report: StepReport

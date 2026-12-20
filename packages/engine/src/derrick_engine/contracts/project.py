@@ -174,7 +174,10 @@ STEP_TRANSITIONS: dict[StepStatus, frozenset[StepStatus]] = {
     StepStatus.RUNNING: frozenset(
         {StepStatus.VERIFYING, StepStatus.FAILED, StepStatus.BLOCKED, StepStatus.CANCELLED}
     ),
-    StepStatus.VERIFYING: frozenset({StepStatus.DONE, StepStatus.FAILED, StepStatus.CANCELLED}),
+    # Blocked when the user undoes it instead of checking it.
+    StepStatus.VERIFYING: frozenset(
+        {StepStatus.DONE, StepStatus.FAILED, StepStatus.BLOCKED, StepStatus.CANCELLED}
+    ),
     # Trying again needs the user's say-so, which is the interface's job.
     StepStatus.FAILED: frozenset({StepStatus.READY, StepStatus.SKIPPED, StepStatus.CANCELLED}),
     StepStatus.BLOCKED: frozenset({StepStatus.READY, StepStatus.SKIPPED, StepStatus.CANCELLED}),
@@ -284,6 +287,24 @@ class StepReport(Contract):
     summary: LongText
 
 
+class StepUndone(StrEnum):
+    """How much of what a step changed the user undid."""
+
+    COMPLETELY = "completely"
+    PARTLY = "partly"
+    """Some files were left as they are, because they changed since or couldn't be changed."""
+
+
+class StepAttempt(Contract):
+    """One attempt at a step. Each has a session of its own, which its checkpoints carry."""
+
+    plan_id: NonEmptyStr
+    step_id: StepId
+    session_id: NonEmptyStr
+    number: int = Field(ge=1)
+    started_at: AwareDatetime
+
+
 class StepRun(Contract):
     """How carrying out one step of a plan is going."""
 
@@ -311,6 +332,10 @@ class StepRun(Contract):
     """Changes outside the step that the user chose to keep."""
     note: ShortText | None = None
     """Why it is blocked or failed."""
+    undone: StepUndone | None = None
+    """Whether the user undid what it changed, since its latest attempt."""
+    left: tuple[NonEmptyStr, ...] = Field(default=(), max_length=MAX_PATHS_KEPT)
+    """Files an undo left as they are."""
     updated_at: AwareDatetime = Field(default_factory=utc_now)
 
     @property

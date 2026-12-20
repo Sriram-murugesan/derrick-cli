@@ -1,9 +1,10 @@
 """Undoing Derrick's latest change to files."""
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from derrick_engine.host import Engine, UndoAction, UndoPlan, UndoResult
+from derrick_engine.host import Engine, UndoAction, UndoFile, UndoPlan, UndoResult
 
 from derrick_cli.input import choose
 from derrick_cli.permission import MAX_LINES, Line, name_of, show_lines
@@ -75,12 +76,24 @@ async def _ask(terminal: Terminal, plan: UndoPlan, session_id: str) -> str:
 
 
 def _describe(plan: UndoPlan) -> list[Line]:
-    subject = f"({_one_line(plan.subject)})" if plan.subject else ""
+    subject = f"({one_line(plan.subject)})" if plan.subject else ""
     lines: list[Line] = [(f"{name_of(plan.tool)}{subject}", "bold"), ("", "")]
-    for file in plan.files:
+    lines += file_lines(plan.files, interrupted=plan.interrupted)
+    return lines
+
+
+def file_lines(files: Sequence[UndoFile], *, interrupted: bool = False) -> list[Line]:
+    """What undoing would do to each file, marking those that changed since.
+
+    If the whole operation was `interrupted`, the user is told so once instead.
+    """
+    lines: list[Line] = []
+    for file in files:
         verb, style = _VERBS[file.action]
-        line = f"{verb} {_one_line(file.path)}"
-        if file.conflict and not plan.interrupted:
+        line = f"{verb} {one_line(file.path)}"
+        if file.interrupted and not interrupted:
+            line, style = f"{line}  (changed by something interrupted)", "yellow"
+        elif file.conflict and not interrupted:
             line, style = f"{line}  (changed since)", "yellow"
         lines.append((line, style))
     return lines
@@ -109,14 +122,14 @@ def _report(terminal: Terminal, result: UndoResult) -> None:
     else:
         terminal.say("Nothing was changed.", "yellow")
     for path, why in result.kept:
-        terminal.say(f"Left alone: {_one_line(path)} ({why})", "yellow", indent=2)
+        terminal.say(f"Left alone: {one_line(path)} ({why})", "yellow", indent=2)
     for path, why in result.failed:
-        terminal.say(f"Failed: {_one_line(path)} ({why})", "red", indent=2)
+        terminal.say(f"Failed: {one_line(path)} ({why})", "red", indent=2)
     if result.failed:
         terminal.say("To try those again, use /undo again.", "yellow")
 
 
-def _one_line(text: str) -> str:
+def one_line(text: str) -> str:
     # A line break in a name could otherwise look like another file.
     return text.replace("\n", "↵ ")
 

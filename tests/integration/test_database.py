@@ -5,12 +5,13 @@ import os
 import signal
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from derrick_engine.checkpoints import Checkpoints
 from derrick_engine.config import CheckpointSettings
-from derrick_engine.contracts import TaskOrigin
+from derrick_engine.contracts import StepRun, TaskOrigin
 from derrick_engine.instructions import InstructionApprovals
 from derrick_engine.memory import MemoryStore
 from derrick_engine.plans import PlanStore, StepStore
@@ -55,6 +56,7 @@ class TestUpgrade:
         with sqlite3.connect(path) as connection:
             connection.execute("DROP TABLE plans")
             connection.execute("DROP TABLE plan_steps")
+            connection.execute("DROP TABLE plan_attempts")
             connection.execute("PRAGMA user_version = 2")
         connection.close()
         before = look(path)
@@ -62,8 +64,8 @@ class TestUpgrade:
             assert [m.text for m in await MemoryStore(db).list(PROJECT)] == ["we use tabs"]
             assert list(await PlanStore(db).for_workspace(PROJECT)) == []
         version, tables, _ = look(path)
-        assert version == database.SCHEMA_VERSION == 4
-        assert set(tables) == set(before[1]) | {"plans", "plan_steps"}
+        assert version == database.SCHEMA_VERSION == 5
+        assert set(tables) == set(before[1]) | {"plans", "plan_steps", "plan_attempts"}
         assert look(tmp_path / "derrick.db.2.backup")[:2] == before[:2]
 
     async def test_from_3_adds_plan_steps(self, tmp_path: Path) -> None:
@@ -73,6 +75,7 @@ class TestUpgrade:
             await MemoryStore(db).add(PROJECT, "we use tabs")
         with sqlite3.connect(path) as connection:
             connection.execute("DROP TABLE plan_steps")
+            connection.execute("DROP TABLE plan_attempts")
             connection.execute("PRAGMA user_version = 3")
         connection.close()
         before = look(path)
@@ -80,9 +83,36 @@ class TestUpgrade:
             assert [m.text for m in await MemoryStore(db).list(PROJECT)] == ["we use tabs"]
             assert await StepStore(db).steps("nothing") == []
         version, tables, _ = look(path)
-        assert version == 4
-        assert set(tables) == set(before[1]) | {"plan_steps"}
+        assert version == 5
+        assert set(tables) == set(before[1]) | {"plan_steps", "plan_attempts"}
         assert look(tmp_path / "derrick.db.3.backup")[:2] == before[:2]
+
+    async def test_from_4_adds_attempts_and_keeps_steps(self, tmp_path: Path) -> None:
+        """A database as M2a left it: steps being carried out, but no record of attempts."""
+        path = tmp_path / "derrick.db"
+        async with await Database.open(path) as db:
+            await MemoryStore(db).add(PROJECT, "we use tabs")
+        with sqlite3.connect(path) as connection:
+            connection.execute("DROP TABLE plan_attempts")
+            connection.execute(
+                "INSERT INTO plan_steps VALUES ('p', 's1', 0, 'pending', 0, NULL, ?)",
+                (StepRun(plan_id="p", step_id="s1", position=0).model_dump_json(),),
+            )
+            connection.execute("PRAGMA user_version = 4")
+        steps_before = connection.execute("SELECT * FROM plan_steps").fetchall()
+        connection.close()
+        before = look(path)
+        async with await Database.open(path) as db:
+            [kept] = await StepStore(db).steps("p")
+            assert kept.step_id == "s1"
+            assert await StepStore(db).attempts("p", "s1") == []
+        version, tables, rows = look(path)
+        assert version == 5
+        assert set(tables) == set(before[1]) | {"plan_attempts"}
+        assert rows == before[2]
+        with closing(sqlite3.connect(path)) as connection:
+            assert connection.execute("SELECT * FROM plan_steps").fetchall() == steps_before
+        assert look(tmp_path / "derrick.db.4.backup")[:2] == before[:2]
 
     async def test_from_0_1(self, tmp_path: Path) -> None:
         path = make_old(tmp_path / "derrick.db")
@@ -175,10 +205,10 @@ asyncio.run(Database.open(__import__("pathlib").Path({str(path)!r})))
         assert path.read_bytes() == before
 
 
-def damage(path: Path) -> None:
-    """Overwrite all but the first page, as a failing disk might, leaving the header."""
+def damage(path: Path, keep: int = 4096) -> None:
+    """Overwrite all but the first `keep` bytes, as a failing disk might, leaving the header."""
     data = bytearray(path.read_bytes())
-    data[4096:] = os.urandom(len(data) - 4096)
+    data[keep:] = os.urandom(len(data) - keep)
     path.write_bytes(bytes(data))
 
 
@@ -208,6 +238,10 @@ class TestDamaged:
 
     async def test_damage_found_later_is_reported(self, tmp_path: Path) -> None:
         path = tmp_path / "derrick.db"
+        async with await Database.open(path):
+            pass
+        # The tables' descriptions are in the pages it starts with; damage only what comes after.
+        empty = path.stat().st_size
         async with await Database.open(path) as db:
             store = SessionStore(db, TaskOrigin.CLI)
             from derrick_engine.contracts import UserMessage
@@ -216,7 +250,7 @@ class TestDamaged:
                 await store.append(
                     f"s{number}", [UserMessage(content="x" * 2000)], position=0, workspace=None
                 )
-        damage(path)
+        damage(path, keep=empty)
         async with await Database.open(path) as db:
             with pytest.raises(SessionError):
                 await SessionStore(db, TaskOrigin.CLI).list(limit=1000)

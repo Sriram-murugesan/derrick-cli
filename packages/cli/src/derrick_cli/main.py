@@ -34,7 +34,8 @@ from derrick_engine.instructions import (
     InstructionError,
     read_workspace_instructions,
 )
-from derrick_engine.plans import PlanError, PlanStore
+from derrick_engine.plans import PlanError, PlanStore, StepStore
+from derrick_engine.runs import RunError
 from derrick_engine.runtime import CommandError
 from derrick_engine.sandbox import Workspace, WorkspaceError
 from derrick_engine.sessions import SessionError, SessionInfo, SessionStore
@@ -50,7 +51,8 @@ from derrick_cli.chat import Chat
 from derrick_cli.doctor import Doctor
 from derrick_cli.logo import logo
 from derrick_cli.models import UsageError, default_model, parse_model
-from derrick_cli.plan_view import plans_table, short_id, show_plan, summary
+from derrick_cli.plan_run import run_plan
+from derrick_cli.plan_view import plans_table, progress_table, short_id, show_plan, summary
 from derrick_cli.planning import make_plan
 from derrick_cli.run import run_task
 from derrick_cli.setup import set_up
@@ -133,6 +135,7 @@ def _run(work: Coroutine[Any, Any, None], terminal: Terminal = terminal) -> None
         CommandError,
         ConfigError,
         PlanError,
+        RunError,
         SessionError,
         StorageError,
         UsageError,
@@ -676,8 +679,8 @@ def _say_what_next(output: Terminal, plan: Plan) -> None:
         output.say(f'To answer its questions: derrick plan --revise {short_id(plan)} "…"', "dim")
     else:
         output.say(
-            f"To approve it: derrick approve {short_id(plan)}. That doesn't carry it out: "
-            "Derrick can't run plans yet.",
+            f"To approve it: derrick approve {short_id(plan)}. That doesn't carry it out by "
+            "itself.",
             "dim",
         )
 
@@ -721,10 +724,45 @@ def show_one_plan(plan_id: Annotated[str, typer.Argument(metavar="ID")]) -> None
     async def show() -> None:
         async with await Database.open() as database:
             found = await PlanStore(database).find(plan_id)
+            runs = await StepStore(database).steps(found.id)
         terminal.show(show_plan(found, utc_now()))
+        if runs:
+            terminal.say()
+            terminal.show(progress_table(found, runs))
         _say_what_next(terminal, found)
+        if found.status in {PlanStatus.APPROVED, PlanStatus.IN_PROGRESS}:
+            terminal.say(f"To carry it out: derrick plans run {short_id(found)}", "dim")
 
     _run(show())
+
+
+@plans_app.command("run")
+def run_one_plan(
+    plan_id: Annotated[str, typer.Argument(metavar="ID")], model: ModelOption = None
+) -> None:
+    """Carry out an approved plan, a step at a time, or carry on with one.
+
+    Each step may change only the files the plan names for it, and each change still needs your
+    permission. After each step you check it and decide what happens next: nothing goes on
+    without you. Needs a terminal.
+    """
+    _run(_run_plan(plan_id, model))
+
+
+async def _run_plan(plan_id: str, model: str | None) -> None:
+    if not terminal.interactive:
+        raise UsageError("carrying out a plan needs a terminal, to ask you as it goes")
+    config = load_config()
+    auth.warn_about_old_file(terminal, config)
+    chosen = parse_model(model, config) if model else default_model(config)
+    async with open_engine(config, TaskOrigin.CLI) as engine:
+        found = await engine.plans.find(plan_id)
+        if found.status not in {PlanStatus.APPROVED, PlanStatus.IN_PROGRESS}:
+            raise PlanError(
+                f"plan {short_id(found)} is {found.status.value}, so it can't be carried out"
+                + (". Approve it first" if found.status is PlanStatus.DRAFT else "")
+            )
+        await run_plan(engine, terminal, found, chosen)
 
 
 YesOption = Annotated[bool, typer.Option("--yes", "-y", help="Don't ask to confirm.")]
@@ -732,7 +770,7 @@ YesOption = Annotated[bool, typer.Option("--yes", "-y", help="Don't ask to confi
 
 @app.command()
 def approve(plan_id: Annotated[str, typer.Argument(metavar="ID")], yes: YesOption = False) -> None:
-    """Approve a plan. That allows nothing by itself: Derrick can't run plans yet."""
+    """Approve a plan. That allows nothing by itself: carry it out with derrick plans run."""
     _run(_decide(plan_id, PlanStatus.APPROVED, yes))
 
 
@@ -765,10 +803,11 @@ async def _decide(plan_id: str, decision: PlanStatus, yes: bool) -> None:
             raise PlanError(f"{exc}{_hint(found)}") from None
     if decided.status is PlanStatus.APPROVED:
         terminal.say(
-            f"Approved plan {short_id(decided)}. That allows nothing by itself: Derrick can't "
-            "carry out plans yet, and each change will still need your permission.",
+            f"Approved plan {short_id(decided)}. That allows nothing by itself: each change "
+            "will still need your permission.",
             "green",
         )
+        terminal.say(f"To carry it out: derrick plans run {short_id(decided)}", "dim")
     else:
         terminal.say(f"Rejected plan {short_id(decided)}. It's kept, so you can still see it.")
 

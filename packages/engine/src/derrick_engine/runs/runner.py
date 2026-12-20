@@ -5,20 +5,33 @@ needs permission as usual, and can be undone. Afterwards Derrick works out from 
 the step really changed. Changes to files the step doesn't name are kept, but nothing else runs
 until the user has looked at them and decided. Only the user decides whether a step is done, and
 what happens after one fails: nothing here is offered to a model.
+
+The user can also undo the step waiting for their decision: everything any attempt at it changed
+goes back to how the step found it, which is how earlier steps left it. Files that changed since
+are left alone unless the user says otherwise, and a step only partly undone says so.
 """
 
 import asyncio
 import fcntl
 import hashlib
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import Protocol
 
-from derrick_engine.checkpoints import Checkpoints
+from derrick_engine.checkpoints import Checkpoints, StepUndoPlan, UndoError, UndoResult
 from derrick_engine.contracts import (
     MAX_PATHS_KEPT,
     MAX_STEP_FAILURES,
@@ -34,10 +47,12 @@ from derrick_engine.contracts import (
     PlanStepDraft,
     ResolvePermission,
     StartTask,
+    StepAttempt,
     StepOutcome,
     StepRun,
     StepScope,
     StepStatus,
+    StepUndone,
     TaskCancelled,
     TaskCompleted,
     TaskFailed,
@@ -58,8 +73,51 @@ type Answer = Callable[[PermissionRequested], Awaitable[PermissionDecision]]
 type Watch = Callable[[AgentEvent], None]
 type Clock = Callable[[], datetime]
 
+
+class UndoChoice(StrEnum):
+    """What the user chose, having seen what undoing a step would do."""
+
+    NOTHING = "nothing"
+    UNCHANGED_ONLY = "unchanged_only"
+    """Leave alone the files that changed since the step changed them."""
+    OVERWRITE = "overwrite"
+    """Undo those too, losing what changed them since."""
+
+
+type ChooseUndo = Callable[[StepUndoPlan], Awaitable[UndoChoice]]
+"""Shows the user what undoing would do, and asks. The runner never decides that itself."""
+
+
+class Restorer(Protocol):
+    """Puts files back as a step found them. Only the user may ask for that."""
+
+    async def preview_step(
+        self,
+        directory: Path,
+        sessions: Sequence[str],
+        only: Collection[str] | None = None,
+        expected: Collection[str] = (),
+    ) -> StepUndoPlan: ...
+
+    async def apply_step(
+        self, plan: StepUndoPlan, *, overwrite: bool, details: Mapping[str, object]
+    ) -> UndoResult: ...
+
+
+@dataclass(frozen=True)
+class StepUndo:
+    """How undoing a step went."""
+
+    run: StepRun
+    plan: StepUndoPlan | None
+    """What the user was shown. None if there was nothing to undo."""
+    choice: UndoChoice
+    result: UndoResult
+
+
 _WAITING = frozenset({StepStatus.PENDING, StepStatus.READY})
 _FINISHED = frozenset({StepStatus.DONE, StepStatus.SKIPPED})
+_DECIDING = frozenset({StepStatus.VERIFYING, StepStatus.FAILED, StepStatus.BLOCKED})
 # Failures of Derrick or the provider, not the model's attempt, so they don't count.
 _NOT_THE_MODELS_FAULT = frozenset(
     {
@@ -102,6 +160,11 @@ class Progress:
         """The step that would run next, if nothing needs deciding first."""
         return next((run for run in self.steps if run.status in _WAITING), None)
 
+    @property
+    def deciding(self) -> StepRun | None:
+        """The step waiting for the user to decide something, if any."""
+        return next((run for run in self.steps if _needs_decision(run)), None)
+
 
 @dataclass
 class _Attempt:
@@ -123,10 +186,12 @@ class PlanRunner:
         steps: StepStore,
         checkpoints: Checkpoints,
         sandbox: Sandbox | None,
+        restorer: Restorer | None = None,
         clock: Clock = utc_now,
         lock_directory: Path | None = None,
     ) -> None:
         self._runtime = runtime
+        self._restorer = restorer
         self._plans = plans
         self._steps = steps
         self._checkpoints = checkpoints
@@ -172,8 +237,13 @@ class PlanRunner:
                 report=None,
                 out_of_scope=(),
                 note=None,
+                undone=None,
+                left=(),
             )
-            await self._change(run, running)
+            try:
+                await self._steps.begin_attempt(run, running)
+            except PlanError as exc:
+                raise RunError(str(exc)) from None
             attempt = _Attempt()
             try:
                 await self._follow(
@@ -201,18 +271,131 @@ class PlanRunner:
             (run,) = found
             now = self._clock()
             if decision is Decision.STOP:
-                stopped = [
-                    r.with_status(StepStatus.CANCELLED, now)
-                    for r in runs
-                    if not r.status.is_terminal
-                ]
-                ended = await self._finish(plan.id, PlanStatus.CANCELLED, stopped)
-                return Progress(ended, await self._steps.steps(plan.id))
+                return await self._stop(plan, runs)
             changed = await self._change(run, _decide(run, decision, now))
             runs = [changed if r.step_id == step_id else r for r in runs]
             if all(r.status in _FINISHED for r in runs):
                 plan = await self._finish(plan.id, PlanStatus.COMPLETED)
             return Progress(plan, runs)
+
+    async def stop(self, plan_id: str) -> Progress:
+        """Stop carrying out the plan. Nothing is undone, and it can't be started again."""
+        async with self._locked(plan_id) as plan:
+            if plan.status is not PlanStatus.IN_PROGRESS:
+                raise RunError(f"the plan is {plan.status.value}, not being carried out")
+            return await self._stop(plan, await self._steps.steps(plan.id))
+
+    async def _stop(self, plan: Plan, runs: list[StepRun]) -> Progress:
+        now = self._clock()
+        stopped = [
+            r.with_status(StepStatus.CANCELLED, now) for r in runs if not r.status.is_terminal
+        ]
+        ended = await self._finish(plan.id, PlanStatus.CANCELLED, stopped)
+        return Progress(ended, await self._steps.steps(plan.id))
+
+    async def undo_step(
+        self, plan_id: str, step_id: str, *, only_outside: bool, choose: ChooseUndo
+    ) -> StepUndo:
+        """Undo what the step waiting for the user's decision changed, as they choose.
+
+        Everything every attempt at it changed goes back to how the step found it, or with
+        `only_outside` just the files it doesn't name. `choose` is shown every file first; if
+        anything changed by the time it answers, nothing is undone. Never offered to a model.
+        """
+        if self._restorer is None:
+            raise RunError("undoing isn't available here")
+        async with self._locked(plan_id) as plan:
+            if plan.status is not PlanStatus.IN_PROGRESS:
+                raise RunError(f"the plan is {plan.status.value}, not being carried out")
+            run = _one(await self._steps.steps(plan.id), step_id)
+            if not _needs_decision(run):
+                raise RunError(
+                    f"step {run.step_id} is {run.status.value}. Only the step waiting for you to "
+                    "decide about it can be undone"
+                )
+            if only_outside and not run.out_of_scope:
+                raise RunError("there are no changes outside the step to undo")
+            if not only_outside and not (run.changed or run.more_changed):
+                raise RunError(f"step {run.step_id} changed no files, so there is nothing to undo")
+            sessions = [a.session_id for a in await self._attempts(plan.id, run.step_id)]
+            if not sessions:
+                raise RunError(f"step {run.step_id} hasn't been carried out, so nothing to undo")
+            only = set(run.out_of_scope) if only_outside else None
+            try:
+                preview = await self._restorer.preview_step(
+                    plan.workspace,
+                    sessions,
+                    only,
+                    expected=run.out_of_scope if only_outside else run.changed,
+                )
+            except UndoError as exc:
+                raise RunError(f"nothing was undone: {exc}") from None
+            if not preview.files:
+                # Everything is already as the step found it, perhaps from an undo cut short.
+                settled = await self._undone(run, only_outside, UndoResult())
+                return StepUndo(settled, None, UndoChoice.NOTHING, UndoResult())
+            choice = await choose(preview)
+            if choice is UndoChoice.NOTHING:
+                return StepUndo(run, preview, choice, UndoResult())
+            details = {
+                "plan": plan.id,
+                "step": run.step_id,
+                "attempts": len(sessions),
+                "scope": "outside the step" if only_outside else "the whole step",
+                "choice": choice.value,
+            }
+            try:
+                result = await self._restorer.apply_step(
+                    preview, overwrite=choice is UndoChoice.OVERWRITE, details=details
+                )
+            except UndoError as exc:
+                raise RunError(f"nothing was undone: {exc}") from None
+            run = _one(await self._steps.steps(plan.id), step_id)
+            settled = await self._undone(run, only_outside, result)
+            return StepUndo(settled, preview, choice, result)
+
+    async def _undone(self, run: StepRun, only_outside: bool, result: UndoResult) -> StepRun:
+        """Record what an undo did to the step: all of it, or only part."""
+        left = sorted({path for path, _ in (*result.kept, *result.failed)})
+        undone = StepUndone.PARTLY if left else StepUndone.COMPLETELY
+        now = self._clock()
+        if only_outside:
+            remaining = tuple(path for path in run.out_of_scope if path in left)
+            note = (
+                f"its changes to files it doesn't name were partly undone: {len(left)} left as "
+                "they are"
+                if left
+                else "its changes to files it doesn't name were undone"
+            )
+            changed = run.with_status(
+                run.status,
+                now,
+                out_of_scope=remaining,
+                note=note,
+                left=tuple(left)[:MAX_PATHS_KEPT],
+            )
+        else:
+            status = StepStatus.BLOCKED if run.status is StepStatus.VERIFYING else run.status
+            note = (
+                f"its changes were partly undone: {len(left)} file(s) left as they are"
+                if left
+                else "its changes were undone"
+            )
+            changed = run.with_status(
+                status,
+                now,
+                undone=undone,
+                left=tuple(left)[:MAX_PATHS_KEPT],
+                out_of_scope=tuple(path for path in run.out_of_scope if path in left),
+                note=note,
+            )
+        return await self._change(run, changed)
+
+    async def _attempts(self, plan_id: str, step_id: str) -> list[StepAttempt]:
+        try:
+            return await self._steps.attempts(plan_id, step_id)
+        except PlanError as exc:
+            raise RunError(str(exc)) from None
 
     # Carrying out a step.
 
@@ -470,6 +653,39 @@ def _next(runs: list[StepRun]) -> StepRun:
         if run.status in _WAITING:
             return run
     raise RunError("every step is finished")
+
+
+def plan_guard(steps: StepStore) -> Callable[[str], Awaitable[str | None]]:
+    """For undoing one change at a time: a change made by a step of a plan still being carried
+    out is undone with the rest of the step, from the plan, or not at all."""
+
+    async def guard(session_id: str) -> str | None:
+        try:
+            found = await steps.attempt_in(session_id)
+        except PlanError as exc:
+            return f"it can't be told whether a plan's step made that change ({exc})"
+        if found is None:
+            return None
+        plan, attempt = found
+        if plan.status is not PlanStatus.IN_PROGRESS:
+            return None
+        return (
+            f"that change was made by step {attempt.step_id} of plan {plan.id[:8]}, which is "
+            f"still being carried out. To undo it, use: derrick plans run {plan.id[:8]}"
+        )
+
+    return guard
+
+
+def _needs_decision(run: StepRun) -> bool:
+    return bool(run.out_of_scope) or run.status in _DECIDING
+
+
+def _one(runs: list[StepRun], step_id: str) -> StepRun:
+    for run in runs:
+        if run.step_id == step_id:
+            return run
+    raise RunError(f"the plan has no step {step_id!r}")
 
 
 def _judge(

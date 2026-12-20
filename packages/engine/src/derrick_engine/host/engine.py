@@ -19,7 +19,7 @@ from derrick_engine.memory import MemoryStore
 from derrick_engine.permissions import PermissionManager
 from derrick_engine.plans import PlanStore, StepStore
 from derrick_engine.providers import ModelRouter, create_router
-from derrick_engine.runs import PlanRunner
+from derrick_engine.runs import PlanRunner, plan_guard
 from derrick_engine.runtime import AgentRuntime
 from derrick_engine.sandbox import Sandbox, remember_secrets
 from derrick_engine.sessions import SessionStore
@@ -120,6 +120,13 @@ async def open_engine(config: Config, origin: TaskOrigin) -> AsyncGenerator[Engi
             is_approved=approvals.is_approved,
             memory=memory,
         ) as runtime:
+            undo = Undo(
+                checkpoints=checkpoints,
+                permissions=permissions,
+                audit=audit,
+                origin=origin,
+                guard=plan_guard(steps),
+            )
             yield Engine(
                 config=config,
                 runtime=runtime,
@@ -133,10 +140,9 @@ async def open_engine(config: Config, origin: TaskOrigin) -> AsyncGenerator[Engi
                     steps=steps,
                     checkpoints=checkpoints,
                     sandbox=sandbox,
+                    restorer=undo,
                 ),
-                undo=Undo(
-                    checkpoints=checkpoints, permissions=permissions, audit=audit, origin=origin
-                ),
+                undo=undo,
                 sandbox=sandbox,
                 _models=models,
                 _tools=tools,

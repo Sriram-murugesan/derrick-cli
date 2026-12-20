@@ -12,10 +12,18 @@ same version.
 - Plans: `derrick plan "…"` looks at a project, asks the model for a plan, checks it, rates its
   risk and keeps it as a draft, without changing any file. `derrick plans list` and
   `derrick plans show` show plans, `derrick plan --revise` answers a plan's questions, and
-  `derrick approve` and `derrick reject` decide on one. Approving doesn't carry out the plan:
-  Derrick can't yet. The database is upgraded to version 4, after a backup.
-- The engine can carry out an approved plan a step at a time, each step changing only the files it
-  names, with every change still needing permission. There is no command for it yet.
+  `derrick approve` and `derrick reject` decide on one. Approving doesn't carry out the plan.
+- `derrick plans run` carries out an approved plan a step at a time, each step changing only the
+  files it names, with every change still needing permission. After each step you check it and
+  decide: done, not done, try again, skip, undo, or stop. Undoing a step puts each file back as the
+  step found it, leaves alone files that changed since unless you say otherwise, and says when it
+  only partly undid the step. `derrick plans show` shows how it is going. The database is upgraded
+  to version 5, after a backup.
+
+### Changed
+
+- While a plan is being carried out, `/undo` in a chat won't undo a change one of its steps made,
+  and says to undo the step from `derrick plans run` instead.
 
 ### Fixed
 

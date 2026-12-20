@@ -33,13 +33,13 @@ from derrick_engine.contracts import (
     TextDelta,
     ToolExecutionFinished,
 )
-from derrick_engine.execution import ExecutionManager, create_tools
+from derrick_engine.execution import ExecutionManager, Undo, create_tools
 from derrick_engine.permissions import PermissionManager
 from derrick_engine.planning import CheckedPlan, check
 from derrick_engine.plans import PlanStore, StepStore
 from derrick_engine.providers import create_router
 from derrick_engine.repository import inspect
-from derrick_engine.runs import Decision, PlanRunner, RunError
+from derrick_engine.runs import Decision, PlanRunner, RunError, plan_guard
 from derrick_engine.runtime import AgentRuntime
 from derrick_engine.sandbox import Sandbox, Workspace
 from derrick_engine.storage import AuditLog, Database
@@ -107,6 +107,8 @@ class World:
     runner: PlanRunner
     sandbox: Sandbox | None
     workspace: Path
+    undo: Undo
+    checkpoints: Checkpoints
     events: list[AgentEvent] = field(default_factory=list)
 
     def answer(self, *replies: Any) -> None:
@@ -185,11 +187,19 @@ async def world(
             saved = Checkpoints(
                 database, checkpoints or config.checkpoints, tmp_path / "checkpoints"
             )
+            permission_manager = PermissionManager(config.permissions)
             executor = ExecutionManager(
                 registry=create_tools(sandbox, None, plans, steps),
-                permissions=PermissionManager(config.permissions),
+                permissions=permission_manager,
                 audit=audit,
                 checkpoints=saved,
+            )
+            undo = Undo(
+                checkpoints=saved,
+                permissions=permission_manager,
+                audit=audit,
+                origin=TaskOrigin.CLI,
+                guard=plan_guard(steps),
             )
             async with AgentRuntime(
                 models=router, tools=executor, origin=TaskOrigin.CLI, user_directory=tmp_path
@@ -200,6 +210,7 @@ async def world(
                     steps=steps,
                     checkpoints=saved,
                     sandbox=sandbox,
+                    restorer=undo,
                     lock_directory=tmp_path / "locks",
                 )
                 yield World(
@@ -212,6 +223,8 @@ async def world(
                     runner,
                     sandbox,
                     project(tmp_path / "project"),
+                    undo,
+                    saved,
                 )
 
 

@@ -344,6 +344,29 @@ if nothing else changed them first. A lock file stops two processes carrying out
 project is checked before each step against the plan's Git baseline, allowing for the plan's own
 changes. This is the engine only; the command comes next.
 
+## 068: Plans are carried out from the terminal, and a step is undone as a whole
+`derrick plans run` carries out a plan interactively, asking before each step and after it, and
+needs a terminal, because each change still needs permission and only the user decides about a
+step. An approved plan is only started once the user agrees to carry out its first step, because
+starting it can't be taken back. Leaving it is always safe: running it again picks up where it
+was, starting with any step waiting for a decision, and never moves on by itself after finding a
+step interrupted.
+
+Undoing works on a whole step, and only on the newest one: the step waiting for the user's
+decision. Confirmed steps are final, so undoing never reaches under a later step. Everything every
+attempt changed is combined into one change per file, back to how the step found it, which keeps
+what earlier steps did. Undoing only some of a step without saying so would leave the project in
+a state nobody chose, so if any of the step's checkpoints expired, or a file it changed isn't in
+them, nothing is undone. Every file is looked at first, and again after the user chooses; if
+anything differs, nothing is undone. Files that changed since, and any changed by an interrupted
+operation, which can't be told apart from someone else's edit, are left alone unless the user
+chooses and confirms otherwise. If any are left, the step records that it was only partly undone,
+and which files. Each attempt's session is kept in a new table (database version 5), so that none
+of a step's changes are lost to undo. While a plan is being carried out, chat's `/undo` refuses a
+change one of its steps made, since undoing it alone would leave the step's record wrong and
+skipping it would undo something older underneath. Undo is reached from `runs` through an
+interface, so `runs` still can't restore files by itself.
+
 ## Open questions
 
 - **Ollama's `truncate` and `shift` options** should make prompts that are too long fail instead

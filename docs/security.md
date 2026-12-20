@@ -102,9 +102,24 @@ What the sandbox does **not** do:
 can't change files or run commands. Reading a file that may hold secrets is still asked about, and
 refused when there is no terminal to ask in. Derrick checks the plan and works out its risk itself.
 
-Approving a plan, with `derrick approve`, allows nothing. Derrick can't carry out plans yet, and
-when it can, each change will still need your permission. Only you can approve or reject a plan: the
+Approving a plan, with `derrick approve`, allows nothing. Only you can approve or reject a plan: the
 model has no way to. A draft you don't approve expires after seven days, and is kept.
+
+## Carrying out a plan
+
+`derrick plans run ID` carries out an approved plan one step at a time, asking you before each.
+Each step may change only the files the plan names for it, and each change still needs your
+permission, as your settings say. Nothing that couldn't be undone may run. If a command changes
+other files, they are kept for you to look at, and nothing else runs until you keep or undo them.
+
+After each step you decide: it is done, it isn't, try again, skip it, undo it, or stop. What the
+model says about a step is shown as its words, cleaned, and is never passed on to the next step.
+Saying it's done is final. Until then, you can undo the step: each file goes back to how the step
+found it, keeping what earlier steps did. Files that changed since, including any changed by
+something that was interrupted, are left alone unless you choose, and confirm, to lose those
+changes. If any are left, the step says it was only partly undone. If some of what the step
+changed is no longer saved, nothing is undone. While a plan is being carried out, `/undo` in a
+chat won't undo a change one of its steps made: undo the step from `derrick plans run` instead.
 
 ## Undo
 

@@ -49,6 +49,7 @@ MAY_IMPORT = {
     "memory",
     "planning",
     "plans",
+    "runs",
     "runtime",
     "sandbox",
     "sessions",

@@ -253,7 +253,7 @@ class TestStepStatus:
             t.PENDING: {t.READY, t.BLOCKED, t.SKIPPED, t.CANCELLED},
             t.READY: {t.RUNNING, t.BLOCKED, t.SKIPPED, t.CANCELLED},
             t.RUNNING: {t.VERIFYING, t.FAILED, t.BLOCKED, t.CANCELLED},
-            t.VERIFYING: {t.DONE, t.FAILED, t.CANCELLED},
+            t.VERIFYING: {t.DONE, t.FAILED, t.BLOCKED, t.CANCELLED},  # blocked when undone
             t.FAILED: {t.READY, t.SKIPPED, t.CANCELLED},
             t.BLOCKED: {t.READY, t.SKIPPED, t.CANCELLED},
             t.DONE: set(),
