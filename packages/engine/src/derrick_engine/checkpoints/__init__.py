@@ -9,6 +9,15 @@ from derrick_engine.checkpoints.records import (
     CheckpointError,
     CheckpointStatus,
 )
+from derrick_engine.checkpoints.undoing import (
+    Combined,
+    StepUndoPlan,
+    UndoAction,
+    UndoError,
+    UndoFile,
+    UndoPlan,
+    UndoResult,
+)
 
 __all__ = [
     "Change",
@@ -17,6 +26,13 @@ __all__ = [
     "CheckpointError",
     "CheckpointStatus",
     "Checkpoints",
+    "Combined",
     "DamagedError",
+    "StepUndoPlan",
+    "UndoAction",
+    "UndoError",
+    "UndoFile",
+    "UndoPlan",
+    "UndoResult",
     "identify_file",
 ]

@@ -13,7 +13,8 @@ from pydantic import Field, TypeAdapter
 
 from derrick_engine.contracts._base import Contract, NonEmptyStr
 from derrick_engine.contracts.model import ModelRef
-from derrick_engine.contracts.task import TaskLimits
+from derrick_engine.contracts.project import StepScope
+from derrick_engine.contracts.task import TaskLimits, TaskPurpose
 
 
 class PermissionDecision(StrEnum):
@@ -35,6 +36,9 @@ class StartTask(_Command):
     model: ModelRef
     workspace: Path | None = None
     limits: TaskLimits = TaskLimits()
+    purpose: TaskPurpose = TaskPurpose.CHAT
+    step: StepScope | None = None
+    """For an execute task: the step it carries out, which limits what it may change."""
 
 
 class CancelTask(_Command):

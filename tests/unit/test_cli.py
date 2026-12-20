@@ -2,23 +2,41 @@ import ast
 import io
 import json
 import sys
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal
+from types import SimpleNamespace
+from typing import Any, Literal, cast
+from unittest.mock import AsyncMock
 
 import pytest
-from derrick_cli import start
+from derrick_cli import planning, start
 from derrick_cli.logo import logo
 from derrick_cli.markdown import MarkdownStream, SafeMarkdown
 from derrick_cli.models import UsageError, parse_model
 from derrick_cli.permission import _describe, summarize
+from derrick_cli.plan_view import plans_table, show_plan, summary
 from derrick_cli.start import unsupported
+from derrick_cli.terminal import Terminal
 from derrick_cli.text import clean
 from derrick_engine.config import Config
-from derrick_engine.contracts import ModelRef, ToolCall
-from rich.console import Console
+from derrick_engine.contracts import (
+    AgentEvent,
+    GitBaseline,
+    ModelRef,
+    Plan,
+    PlanStatus,
+    TaskCompleted,
+    TaskPurpose,
+    TaskStarted,
+    ToolCall,
+    ToolCallRequested,
+)
+from rich.console import Console, RenderableType
 from rich.text import Text
 
 from tests.unit.test_architecture import imported_names
+from tests.unit.test_plans import NOW, draft, make_plan, step
 
 SOURCE = Path(__file__).parents[2] / "packages/cli/src/derrick_cli"
 # Not `execution`, `providers`, `tools` or `permissions`: the CLI only sends commands and
@@ -29,6 +47,9 @@ MAY_IMPORT = {
     "host",
     "instructions",
     "memory",
+    "planning",
+    "plans",
+    "runs",
     "runtime",
     "sandbox",
     "sessions",
@@ -206,3 +227,140 @@ class TestPlatform:
     def test_start_imports_nothing_of_derricks(self) -> None:
         source = Path(start.__file__).read_text()
         assert set(imported_names(source, "derrick_cli")) == {"sys", "derrick_cli.main"}
+
+
+class TestPlanView:
+    """Plans were written by a model, so everything shown from one is made safe first."""
+
+    @staticmethod
+    def shown(content: RenderableType) -> str:
+        console = Console(record=True, width=200, highlight=False)
+        console.print(content)
+        return console.export_text()
+
+    def plan(self, tmp_path: Path, **fields: Any) -> Plan:
+        (tmp_path / "app.py").write_text("")
+        return make_plan(tmp_path, **fields)
+
+    def test_everything_is_shown(self, tmp_path: Path) -> None:
+        data = draft(
+            summary="Write the rows out.",
+            requirements=[{"id": "r1", "text": "export CSV", "source": "inferred"}],
+            steps=[step(depends_on=[], verification=["pytest"], detail="Use csv.writer")],
+            questions=[
+                {"text": "Which columns?", "blocking": True},
+                {"text": "Any header?", "blocking": False},
+            ],
+        )
+        plan = self.plan(tmp_path, data=data, warnings=("Git couldn't be used.",))
+        text = self.shown(show_plan(plan, NOW))
+        for expected in (
+            "Export CSV",
+            f"Plan      {plan.id}, version 1",
+            "Status    draft",
+            "Risk      medium  worked out by Derrick",
+            "Model     p/m",
+            "Expires   ",
+            "Git       not used",
+            "Write the rows out.",
+            "r1  export CSV  (inferred: check you want this)",
+            "c1  a CSV is written  (covers r1)",
+            "1. do s1 [s1] medium",
+            "   Use csv.writer",
+            "   Change    app.py",
+            "   Meets     c1",
+            "   Check     pytest",
+            "   Risk      ",
+            "• must be answered: Which columns?",
+            "• Any header?",
+            "! Git couldn't be used.",
+        ):
+            assert expected in text, expected
+
+    def test_hostile_text_is_made_safe(self, tmp_path: Path) -> None:
+        secret = "sk-or-v1-" + "ab" * 32
+        data = draft(goal="Export\x1b[2J‮", steps=[step(detail=f"key {secret}")])
+        plan = self.plan(tmp_path, data=data)
+        # As if kept before secrets were removed: they are removed again when shown.
+        plan = plan.model_copy(
+            update={"draft": plan.draft.model_copy(update={"summary": f"uses {secret}"})}
+        )
+        for content in (show_plan(plan, NOW), plans_table([plan]), summary(plan)):
+            text = self.shown(content)
+            assert "\x1b" not in text
+            assert "‮" not in text
+            assert secret not in text
+        assert "\\u001b[2J\\u202e" in self.shown(show_plan(plan, NOW))
+
+    def test_git_baseline(self, tmp_path: Path) -> None:
+        git = GitBaseline(head="0123456789abcdef", branch="main", dirty=frozenset({"app.py"}))
+        plan = self.plan(tmp_path).model_copy(update={"git": git})
+        assert "main at 0123456789ab, 1 uncommitted file" in self.shown(show_plan(plan, NOW))
+
+    def test_a_decided_plan_has_no_expiry(self, tmp_path: Path) -> None:
+        plan = self.plan(tmp_path).with_status(PlanStatus.APPROVED, NOW)
+        text = self.shown(show_plan(plan, NOW))
+        assert "Expires" not in text
+        assert "Decided" in text
+        assert "approved" in self.shown(plans_table([plan]))
+
+    def test_summary_says_what_blocks_approval(self, tmp_path: Path) -> None:
+        data = draft(questions=[{"text": "Which columns?", "blocking": True}])
+        text = self.shown(summary(self.plan(tmp_path, data=data)))
+        assert "questions that must be answered first" in text
+
+    def test_the_planning_tools_have_names(self) -> None:
+        assert summarize(ToolCall(id="c", name="inspect_repository", arguments_json="{}")) == (
+            "Look at the project"
+        )
+        assert summarize(ToolCall(id="c", name="submit_plan", arguments_json="{}")) == (
+            "Propose a plan"
+        )
+
+
+class TestMakePlan:
+    @pytest.mark.anyio
+    async def test_only_its_own_task_is_followed(self, tmp_path: Path) -> None:
+        """Another task's events, even its end, never stop or change this one."""
+        sent: list[Any] = []
+        ours: list[AgentEvent] = []
+
+        @contextmanager
+        def subscribe() -> Iterator[AsyncIterator[AgentEvent]]:
+            async def events() -> AsyncIterator[AgentEvent]:
+                request_id = sent[0].request_id
+                for event in ours or [
+                    TaskStarted(task_id="other", sequence=0, request_id="elsewhere"),
+                    TaskStarted(task_id="mine", sequence=0, request_id=request_id),
+                    TaskCompleted(task_id="other", sequence=1, text="not mine"),
+                    ToolCallRequested(
+                        task_id="mine",
+                        sequence=1,
+                        call=ToolCall(id="c", name="submit_plan", arguments_json="{}"),
+                    ),
+                    TaskCompleted(task_id="mine", sequence=2, text="mine"),
+                ]:
+                    yield event
+
+            yield events()
+
+        latest = AsyncMock(return_value=None)
+        engine = SimpleNamespace(
+            runtime=SimpleNamespace(subscribe=subscribe, send=sent.append),
+            plans=SimpleNamespace(latest_for_task=latest),
+        )
+        console = Console(record=True, width=200)
+        await planning.make_plan(
+            cast(Any, engine),
+            Terminal(console),
+            goal="Export CSV",
+            model=ModelRef(provider="p", model="m"),
+            workspace=tmp_path,
+        )
+        text = console.export_text()
+        assert "Propose a plan" in text
+        assert "not mine" not in text
+        assert "mine" in text
+        latest.assert_awaited_once_with("mine")
+        (start,) = sent
+        assert start.purpose is TaskPurpose.PLAN

@@ -15,6 +15,7 @@ from pydantic import Field
 
 from derrick_engine.contracts import Permission
 from derrick_engine.sandbox import (
+    GIT_COMMAND,
     SECRET_PATTERNS,
     CommandResult,
     Sandbox,
@@ -28,10 +29,6 @@ MAX_LINE = 300
 MAX_OUTPUT = 18_000
 _MAX_SEARCH_OUTPUT = 200_000
 _UNINTERESTING = (".venv", "venv", "node_modules", "__pycache__", ".mypy_cache")
-_GIT = (
-    *("git", "--no-pager", "--no-optional-locks"),
-    *("-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "-c", "color.ui=false"),
-)
 
 
 async def _run(
@@ -83,7 +80,7 @@ class SearchFiles(Tool[SearchFilesArguments]):
 
     async def run(self, arguments: SearchFilesArguments, context: ToolContext) -> ToolOutput:
         path = _relative(arguments.path, context)
-        command = [*_GIT, "grep", "--no-index", "--exclude-standard", "-nIP"]
+        command = [*GIT_COMMAND, "grep", "--no-index", "--exclude-standard", "-nIP"]
         if arguments.ignore_case:
             command.append("-i")
         command += ["-e", arguments.pattern, "--", *_pathspecs(path, arguments.files)]
@@ -176,7 +173,7 @@ class Git(Tool[GitArguments]):
         # Files are hidden in the sandbox, but not what was once committed.
         hidden = [f":(exclude,icase,glob)**/{pattern}" for pattern in SECRET_PATTERNS]
         only = "." if path == "." else f":(literal){path}"
-        command = [*_GIT, *command, "--", only, *hidden]
+        command = [*GIT_COMMAND, *command, "--", only, *hidden]
         result = await _run(self._sandbox, command, context, git=True)
         output = _without_sensitive_files(result.output).rstrip()
         if result.exit_code:

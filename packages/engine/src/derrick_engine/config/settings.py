@@ -115,7 +115,12 @@ class PermissionRule(StrEnum):
 
 def _default_permissions() -> dict[Permission, PermissionRule]:
     rules = dict.fromkeys(Permission, PermissionRule.ASK)
-    return rules | {Permission.FILESYSTEM_READ: PermissionRule.ALLOW}
+    # Saving a proposed plan, or saying how a step went, changes nothing and allows nothing.
+    return rules | {
+        Permission.FILESYSTEM_READ: PermissionRule.ALLOW,
+        Permission.PLAN_PROPOSE: PermissionRule.ALLOW,
+        Permission.PLAN_REPORT: PermissionRule.ALLOW,
+    }
 
 
 class SandboxSettings(Contract):

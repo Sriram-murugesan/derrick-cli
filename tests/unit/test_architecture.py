@@ -13,6 +13,19 @@ MODEL_LIBRARIES = {"openai", "ollama", "groq", "anthropic"}
 # Untrusted text must stay out of system messages, and tools can't run without a context.
 CREATED_ONLY_BY = {"SystemMessage": "instructions", "ToolContext": "execution"}
 CONTRACTS_MAY_IMPORT = sys.stdlib_module_names | {"pydantic"}
+# Plans are only proposals, so planning can't run tools, call models or decide permissions.
+MUST_NOT_IMPORT = {
+    "planning": {"execution", "host", "permissions", "providers", "runtime", "tools"},
+    # Keeping plans can't run anything either, and the model reaches it only through a tool.
+    "plans": {"execution", "host", "permissions", "providers", "runtime", "tools"},
+}
+# Looking at a project only reads it, through the sandbox.
+MAY_ONLY_IMPORT = {
+    "repository": {"contracts", "sandbox"},
+    # Carries out plans only through the runtime's commands and events, as an interface does, so
+    # it can't run a tool or grant a permission itself.
+    "runs": {"checkpoints", "contracts", "plans", "repository", "runtime", "sandbox", "storage"},
+}
 
 
 def imported_names(source: str, package: str) -> Iterator[str]:
@@ -66,6 +79,10 @@ def find_violations(root: Path) -> list[str]:
                 violations.append(f"{relative}: import a specific module, not derrick_engine")
             elif parts[1] != module:
                 dependencies.setdefault(module, set()).add(parts[1])
+                if parts[1] in MUST_NOT_IMPORT.get(module, ()):
+                    violations.append(f"{relative}: {module} may not import {name}")
+                if module in MAY_ONLY_IMPORT and parts[1] not in MAY_ONLY_IMPORT[module]:
+                    violations.append(f"{relative}: {module} may not import {name}")
                 if module == "contracts":
                     violations.append(f"{relative}: contracts may not import {name}")
                 if len(parts) > 2:
@@ -101,6 +118,22 @@ def test_engine_follows_dependency_rules() -> None:
         ({"runtime/a.py": "import openai"}, "only providers may import openai"),
         ({"runtime/a.py": "import derrick_engine"}, "import a specific module"),
         (
+            {"planning/a.py": "from derrick_engine.permissions import x"},
+            "planning may not import derrick_engine.permissions",
+        ),
+        ({"planning/a.py": "from derrick_engine import tools"}, "planning may not import"),
+        (
+            {"repository/a.py": "from derrick_engine.execution import x"},
+            "repository may not import derrick_engine.execution",
+        ),
+        ({"repository/a.py": "from derrick_engine import planning"}, "repository may not import"),
+        ({"repository/a.py": "from ..providers import x"}, "repository may not import"),
+        (
+            {"plans/a.py": "from derrick_engine.tools import x"},
+            "plans may not import derrick_engine.tools",
+        ),
+        ({"plans/a.py": "from derrick_engine import runtime"}, "plans may not import"),
+        (
             {
                 "runtime/a.py": "from derrick_engine.tools import x",
                 "tools/a.py": "from derrick_engine import runtime",
@@ -121,6 +154,8 @@ def test_allowed_imports_pass(tmp_path: Path) -> None:
             "contracts/a.py": "import json, pydantic\nfrom derrick_engine.contracts.b import x",
             "providers/a.py": "import httpx\nfrom derrick_engine.contracts import x",
             "runtime/a.py": "from derrick_engine.providers import x\nfrom .b import y",
+            "repository/a.py": "from derrick_engine.sandbox import x\nfrom .b import y",
+            "repository/b.py": "from derrick_engine.contracts import x",
         },
     )
     assert find_violations(tmp_path) == []

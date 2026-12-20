@@ -10,6 +10,7 @@ from derrick_engine.contracts import (
     Permission,
     PermissionDecision,
     TaskOrigin,
+    TaskPurpose,
     ToolDefinition,
 )
 
@@ -25,7 +26,22 @@ _FILES = frozenset(
         Permission.FILESYSTEM_SENSITIVE,
     }
 )
-_NEEDS_WORKSPACE = _FILES | {Permission.PROCESS_EXECUTE, Permission.MEMORY_WRITE}
+_NEEDS_WORKSPACE = _FILES | {
+    Permission.PROCESS_EXECUTE,
+    Permission.MEMORY_WRITE,
+    Permission.PLAN_PROPOSE,
+    Permission.PLAN_REPORT,
+}
+# A plan task only looks, so it may use nothing else, whatever the config says. Reading what may
+# be secret is still asked about each time.
+_FOR_PLANS = frozenset(
+    {Permission.FILESYSTEM_READ, Permission.FILESYSTEM_SENSITIVE, Permission.PLAN_PROPOSE}
+)
+# Carrying out a step must be undoable, and its changes known, so it may do nothing that can't be
+# undone. It has no need to remember or propose plans either.
+_NOT_FOR_EXECUTION = frozenset(
+    {Permission.FILESYSTEM_IRREVERSIBLE, Permission.MEMORY_WRITE, Permission.PLAN_PROPOSE}
+)
 # Memories are obeyed, so the user must approve the text of each one. What can't be undone,
 # and reading what may be secret, must be approved each time too.
 _ALWAYS_ASK = frozenset(
@@ -76,6 +92,16 @@ class PermissionManager:
             return PermissionRule.DENY
         if task.workspace is None and needed & _NEEDS_WORKSPACE:
             return PermissionRule.DENY
+        if task.purpose is TaskPurpose.PLAN and needed - _FOR_PLANS:
+            return PermissionRule.DENY
+        if task.purpose is not TaskPurpose.PLAN and Permission.PLAN_PROPOSE in needed:
+            return PermissionRule.DENY
+        if task.purpose is TaskPurpose.EXECUTE and needed & _NOT_FOR_EXECUTION:
+            return PermissionRule.DENY
+        if task.purpose is not TaskPurpose.EXECUTE and Permission.PLAN_REPORT in needed:
+            return PermissionRule.DENY
+        if Permission.PLAN_OUT_OF_SCOPE in needed:
+            return PermissionRule.DENY  # whatever the config says
         return self.configured_rule(tool)
 
     def permission_rule(self, permission: Permission) -> PermissionRule:
@@ -100,9 +126,7 @@ class PermissionManager:
             case PermissionRule.ALLOW:
                 return Authorization(True, DecidedBy.RULE)
             case PermissionRule.DENY:
-                return Authorization(
-                    False, DecidedBy.RULE, f"this task is not allowed to use {tool.name}"
-                )
+                return Authorization(False, DecidedBy.RULE, _why_not(task, tool))
 
         # Approving one destructive call says nothing about the next.
         exact = arguments if Permission.FILESYSTEM_DESTROY in tool.permissions else ""
@@ -132,3 +156,16 @@ class PermissionManager:
         if decision is PermissionDecision.ALLOW_FOR_SESSION and not tool.permissions & _ALWAYS_ASK:
             self._grants.add(grant)
         return Authorization(True, DecidedBy.USER)
+
+
+def _why_not(task: AgentTask, tool: ToolDefinition) -> str:
+    """Told to the model, so that it can do something else."""
+    if Permission.PLAN_OUT_OF_SCOPE in tool.permissions and task.step is not None:
+        files = ", ".join(sorted(task.step.files)) or "none"
+        return (
+            "this step may only change the files the plan names for it, which are: "
+            f"{files}. Do not change other files; if the step needs to, report it with finish_step"
+        )
+    if Permission.FILESYSTEM_IRREVERSIBLE in tool.permissions and task.step is not None:
+        return "carrying out a plan may only do what can be undone, and this couldn't be"
+    return f"this task is not allowed to use {tool.name}"

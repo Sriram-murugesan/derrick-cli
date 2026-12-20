@@ -10,7 +10,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from derrick_engine.config import config_dir
-from derrick_engine.contracts import SystemMessage
+from derrick_engine.contracts import SystemMessage, TaskPurpose
 
 USER_FILE = "instructions.md"
 WORKSPACE_FILE = "DERRICK.md"
@@ -21,20 +21,27 @@ class InstructionError(Exception):
     """An instruction file exists but cannot be used."""
 
 
+_FOR_PURPOSE = {TaskPurpose.PLAN: "planning.md", TaskPurpose.EXECUTE: "executing.md"}
+
+
 def load_system_message(
     workspace: Path | None = None,
     *,
     is_approved: Callable[[str], bool] = lambda text: False,
     user_directory: Path | None = None,
     memories: Sequence[str] = (),
+    purpose: TaskPurpose = TaskPurpose.CHAT,
 ) -> SystemMessage:
     """Combine all the instructions that apply.
 
     A workspace's are left out unless `is_approved` accepts the text, because they will be
     obeyed. `user_directory` defaults to the config directory. `memories` must be things
-    the user wrote or approved.
+    the user wrote or approved. Plan and execute tasks also get Derrick's instructions for them,
+    which come before the user's, so take priority.
     """
     sections = [files(__package__).joinpath("core.md").read_text(encoding="utf-8")]
+    if extra := _FOR_PURPOSE.get(purpose):
+        sections.append(files(__package__).joinpath(extra).read_text(encoding="utf-8"))
     if text := _read(user_directory or config_dir(), USER_FILE):
         sections.append(f"# The user's instructions\n\n{text}")
     if memories:

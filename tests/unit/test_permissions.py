@@ -59,7 +59,7 @@ class User:
 
 
 def manager(**rules: str) -> PermissionManager:
-    names = {name.replace("_", "."): rule for name, rule in rules.items()}
+    names = {name.replace("_", ".", 1): rule for name, rule in rules.items()}
     return PermissionManager(Config.model_validate({"permissions": names}).permissions)
 
 

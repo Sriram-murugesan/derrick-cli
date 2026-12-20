@@ -7,7 +7,7 @@ from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict
 
-from derrick_engine.contracts import Permission, ToolDefinition
+from derrick_engine.contracts import AgentTask, Permission, ToolDefinition
 from derrick_engine.sandbox import Workspace
 
 _CHANGES_FILES = frozenset(
@@ -35,6 +35,8 @@ class ToolOutput:
 class ToolContext:
     workspace: Workspace | None
     report_progress: Callable[[str], None]
+    task: AgentTask | None = None
+    """The task the call is for. Only to describe it: permission was already decided."""
 
     def require_workspace(self) -> Workspace:
         if self.workspace is None:

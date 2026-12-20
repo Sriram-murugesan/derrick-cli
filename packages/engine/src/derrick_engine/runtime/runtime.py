@@ -16,6 +16,7 @@ from derrick_engine.contracts import (
     ResolvePermission,
     StartTask,
     TaskOrigin,
+    TaskPurpose,
     ToolExecutor,
 )
 from derrick_engine.events import EventBus, Subscription
@@ -125,6 +126,14 @@ class AgentRuntime:
             raise CommandError("this session is already running a task")
         if self._origin is TaskOrigin.BROWSER and command.workspace is not None:
             raise CommandError("browser tasks cannot use a workspace")
+        if command.purpose is TaskPurpose.PLAN and command.workspace is None:
+            raise CommandError("a plan needs a workspace to look at")
+        if command.purpose is TaskPurpose.EXECUTE and (
+            command.workspace is None or command.step is None
+        ):
+            raise CommandError("carrying out a step needs a workspace and the step")
+        if command.purpose is not TaskPurpose.EXECUTE and command.step is not None:
+            raise CommandError("only a task carrying out a plan's step has a step")
 
         task = AgentTask(
             session_id=command.session_id,
@@ -134,6 +143,8 @@ class AgentRuntime:
             origin=self._origin,
             workspace=command.workspace,
             limits=command.limits,
+            purpose=command.purpose,
+            step=command.step,
         )
         run = TaskRun(
             task,

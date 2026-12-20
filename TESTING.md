@@ -77,6 +77,20 @@ Exit codes are those of `derrick run`: 0 done, 1 failed, 2 wrong usage, 3 someth
 | Wrong usage | unknown option, empty prompt, unknown tool | Says what's wrong | — | 2 or 1 | No | — | `test_problems_have_exit_codes`, `TestRun.test_mistakes` |
 | Interrupted | Ctrl+C (SIGINT) | Stops at once | Commands it started are killed | 130 | No | Works afterwards | `TestAutomationUser.test_interrupted`, `test_sandbox.py` |
 
+### Planning user
+
+| Step | Input | Expected | Security | Exit | Retried | State kept | Tests |
+|---|---|---|---|---|---|---|---|
+| Asks for a plan | `derrick plan "…"` | The kept plan on standard output, progress on standard error | Only looking and proposing are possible; no file changes | 0 | — | Draft plan | `TestPlanning.test_from_goal_to_approval` |
+| Looks at plans | `derrick plans list`, `derrick plans show ID` | Every part of the plan, with Derrick's risk and warnings | Text from the model is cleaned and secrets removed | 0 | — | — | `TestPlanning`, `TestPlanView` |
+| Answers questions | `derrick plan --revise ID "…"` | A new version replaces the draft | Only a draft can be revised | 0 | — | Old version superseded | `TestQuestionsAndRevisions` |
+| Decides | `derrick approve ID`, `derrick reject ID` | Asks to confirm, or `--yes` without a terminal | Expired, replaced or blocked plans are refused, even with `--yes` | 0 or 1 | — | Decision | `TestPlanning`, `TestQuestionsAndRevisions.test_expired_drafts` |
+| Interrupts | Ctrl+C while planning or confirming | Stops | Nothing half saved | 130 | — | Plans as they were | `TestProblems.test_interrupted_while_planning`, `TestPlanning.test_deciding_in_a_terminal` |
+| Carries out a plan | `derrick plans run ID` | Asks before each step; shows what it changed and what the model says; asks what next | Each change still asked about; a terminal is needed; the model's words are labelled and cleaned | 0 or 1 | — | Steps and attempts | `TestCarryingOut`, `test_plan_run.py` |
+| Undoes a step | Undo, from `plans run` | Shows every file first, then puts each back as the step found it | Files changed since are kept unless the user confirms twice; recorded first | 0 | — | Step says undone or partly undone | `TestCarryingOut.test_a_step_then_undoing_it`, `test_step_undo.py` |
+| Leaves for later | Escape, or "Decide later" | Says how to carry on | Nothing runs or is decided; an approved plan isn't even started | 0 | Next time, from the same question | Plan as it was | `TestCarryingOut.test_leaving_before_the_first_step`, `TestTheLoop`, `TestStarting` |
+| Stops a step at a permission question | Escape | The change is refused and the step stopped | Recorded as stopped, not as a failure | 0 | Retry | Step blocked | `TestCarryingOut.test_escape_at_a_permission_stops_the_step` |
+
 ### Failure recovery
 
 | Step | Input | Expected | Security | Exit | Retried | State kept | Tests |
@@ -108,6 +122,30 @@ Exit codes are those of `derrick run`: 0 done, 1 failed, 2 wrong usage, 3 someth
 | Hostile text can't disguise what is asked or shown | `TestHostileText`, `TestAudit.test_what_a_model_wrote_is_shown_safely` |
 | Undo never changes what it shouldn't | `test_undo.py` |
 | Unapproved project instructions are never used | `TestInstructions`, `TestRun.test_unapproved_instructions` |
+| A repository's Git settings can't make Derrick run anything; Git runs only in the sandbox, read-only, and never without it | `test_repository.py::test_hostile_git_settings_run_nothing`, `test_repository.py::test_a_filter_can_change_nothing`, `TestGitState.test_without_a_sandbox_git_is_never_run` |
+| Looking at a project reads no file that may hold secrets, follows no link, and runs nothing it finds | `test_repository.py::test_files_that_may_hold_secrets_are_never_read`, `test_repository.py::test_links_are_listed_but_never_followed`, `TestManifestsAreReadSafely`, `test_repository.py::test_unusual_names` |
+| Text from a project's files reaches the model only quoted, cleaned and bounded | `TestText`, `TestSummary`, `test_repository.py::test_injection_and_secrets_in_manifests` |
+| A planning task can't change files or run commands, whatever the config says, and only it can propose a plan | `test_plans.py::TestPermissions`, `test_planning.py::test_changing_anything_is_refused` |
+| Every proposed plan is checked against a fresh look at the project, and a plan with problems is never saved | `TestSubmitPlan.test_checked_against_a_fresh_look`, `TestSubmitPlan.test_problems_are_reported_and_nothing_is_saved`, `test_planning.py::test_from_goal_to_draft` |
+| Text in a project never becomes instructions for a planning task | `test_planning.py::test_project_text_never_becomes_instructions` |
+| A plan is saved whole or not at all, even when cancelled, and an earlier draft survives a failed save | `TestSubmitPlan.test_cancelled_while_saving_keeps_a_whole_plan`, `TestStore.test_failed_save_keeps_the_earlier_draft`, `TestStore.test_a_plan_changed_meanwhile_is_not_overwritten` |
+| Approving a plan grants no permission, starts nothing and asks no model | `test_plans_cli.py::TestSecurity::test_approving_grants_nothing`, `TestSecurity.test_no_tool_can_decide` |
+| A short plan ID is used only if it matches one plan | `TestStore.test_finding_by_the_start_of_an_id`, `TestProblems.test_unknown_and_unclear_ids` |
+| A step can change only the files it names, whatever the config allows; approving the plan allows no change | `test_steps.py::TestPermissions`, `TestScope`, `test_carrying_out.py::test_changing_another_file_is_refused`, `test_carrying_out.py::test_a_step_from_start_to_done` |
+| What a command changes outside a step is kept, listed, and stops everything until the user decides | `test_carrying_out.py::test_a_command_changing_other_files_stops_everything`, `TestDecide.test_changes_outside_must_be_looked_at_first` |
+| Only failed attempts the model had a chance at count towards the limit of three | `TestJudge`, `test_carrying_out.py::test_what_counts_as_a_failed_attempt` |
+| Carrying out a plan does nothing that couldn't be undone, and stops if the project changed since planning | `test_carrying_out.py::test_only_what_can_be_undone`, `test_carrying_out.py::test_the_project_changed_since_planning` |
+| What one step's model said never reaches the next step | `TestPrompt`, `test_carrying_out.py::test_steps_run_in_order_and_each_sees_only_its_own` |
+| Undoing a step never undoes earlier steps, and covers every attempt | `test_step_undo.py::test_undo_leaves_earlier_steps_alone`, `test_step_undo.py::test_undo_covers_every_attempt`, `TestCombining` |
+| Undo looks at every file first, and undoes nothing if a checkpoint is missing or expired, or anything changed after the user was shown it | `test_step_undo.py::test_expired_checkpoints_undo_nothing`, `test_step_undo.py::test_a_missing_checkpoint_undoes_nothing`, `test_step_undo.py::test_changed_while_deciding_undoes_nothing` |
+| Files changed since, or by something interrupted, are never overwritten without the user choosing and confirming it; a partial undo is recorded as partial | `test_step_undo.py::test_files_changed_since_are_left_alone`, `test_step_undo.py::test_interrupted_changes_need_the_user_to_say_so`, `TestChoosingAnUndo` |
+| Every step undo is in the audit log, with plan, step, sessions, files and choice, before files change; doing it again changes nothing more | `test_step_undo.py::test_undo_leaves_earlier_steps_alone`, `test_step_undo.py::test_doing_it_again_changes_nothing_more` |
+| An interrupted step is never taken to be done, and reopening a plan asks about it before anything else | `test_step_undo.py::test_interrupted_after_saying_done_is_never_done`, `TestTheLoop.test_an_interrupted_step_is_decided_about_first` |
+| Retrying after an undo is a fresh attempt, with the same files and permissions as before | `test_step_undo.py::test_retrying_after_an_undo_is_a_fresh_attempt` |
+| Undo needs the terminal and file writes allowed; chat `/undo` won't undo a step of a plan being carried out | `test_step_undo.py::test_undo_needs_file_writes_allowed`, `test_step_undo.py::test_chat_undo_refuses_a_plan_steps_change`, `TestUndoGuard` |
+| Every model-written field shown while carrying out a plan is cleaned, and its report is labelled as its words | `TestShowingAStep`, `TestCarryingOut.test_a_step_then_undoing_it` |
+| Stopping, interruptions and two processes never leave a step half recorded | `test_carrying_out.py::test_stopped_while_running`, `test_carrying_out.py::test_left_running_when_derrick_stopped`, `test_carrying_out.py::test_one_process_at_a_time`, `TestStepStore.test_changes_never_overwrite_each_other` |
+| No tool can approve a plan, and plans are never deleted | `TestStore.test_nothing_is_ever_deleted`, `test_planning.py::test_from_goal_to_draft` |
 | Secret removal can't be made slow by hostile input | `test_secrets.py::TestSpeed` |
 | The private logo and other private files are never packaged | `test_package.py::test_nothing_private_is_published` |
 

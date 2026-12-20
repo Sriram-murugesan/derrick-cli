@@ -47,6 +47,10 @@ Each is a package in `derrick_engine`.
 | `storage` | The database and audit log | What the data means |
 | `host` | Putting the engine together for an interface | Anything else |
 | `events` | Delivering events to interfaces | Event types, which are contracts |
+| `planning` | Checking a proposed plan, rating each step's risk, when a draft expires | Running plans, or asking a model |
+| `repository` | Looking at a project: its files, Git state, languages, manifests and tests | Changing it, or running what it finds |
+| `plans` | Keeping plans: drafts, newer versions, expiry, the user's decision, how each step and attempt went | Checking or running them |
+| `runs` | Carrying out an approved plan, a step at a time, recording what each step changed, and undoing a step when the user asks | Running tools, restoring files itself, or deciding about permissions or steps |
 
 ### Dependency rules
 
@@ -59,6 +63,14 @@ Each is a package in `derrick_engine`.
 6. Only `execution` creates a `ToolContext`, so nothing else can run a tool.
 7. Interfaces start the engine with `host.open_engine`, and never import `execution`, `permissions`,
    `providers` or `tools`.
+8. `planning` and `plans` never import `execution`, `host`, `permissions`, `providers`, `runtime` or
+   `tools`: they only check and keep plans, and can't run anything.
+9. `repository` imports only `contracts` and `sandbox`. It runs Git only in the sandbox, read-only,
+   and never runs it without one.
+10. `runs` imports only `checkpoints`, `contracts`, `plans`, `repository`, `runtime`, `sandbox` and
+    `storage`. It starts tasks with `StartTask` and follows their events, as an interface does, so
+    it can't run a tool or decide a permission itself. It undoes a step only through the
+    `Restorer` it is given, which only the user's choice reaches.
 
 `tests/unit/test_architecture.py` enforces these. Also, the engine never prints: in the
 native host, stdout carries the protocol. Ruff enforces that.
@@ -90,6 +102,93 @@ pending ─► running ◄─► waiting_for_permission
 ```
 
 Any unfinished task can also fail or be cancelled.
+
+### Planning tasks
+
+A task's `purpose` is `chat` unless an interface asks for `plan`. A planning task needs a workspace.
+It gets the planning instructions, and may only look: every tool that needs anything but
+`filesystem.read`, `filesystem.sensitive` or `plan.propose` is refused, whatever the config says.
+
+1. The model calls `inspect_repository`, which returns a bounded summary of the project. Text from
+   the project is quoted as data.
+2. It reads what it needs and proposes a plan with `submit_plan`, the only way to propose one. A
+   model that can't call tools can't plan.
+3. `submit_plan` looks at the project again, then checks the plan against what it finds, without a
+   model. If there are problems, nothing is saved and the model is told all of them. After three
+   such plans in a task, no more are accepted.
+4. Otherwise Derrick rates the risk itself and saves the plan as a draft, replacing the draft
+   from the same session, which becomes `superseded`. Revising a plan is a new planning task in the
+   plan's session, so the model sees the conversation, and each version is kept. Saving is one transaction and isn't interrupted by
+   cancelling, so a plan is saved whole or not at all.
+
+Only the user can approve or reject a plan, through `engine.plans`; no tool does it. Approving
+grants no permission. `derrick approve` and `derrick reject` open only the database, so they start
+no model, tool or runtime. The store decides whether a plan may be approved; `--yes` only skips
+asking to confirm. A draft nobody approves becomes `expired` after seven days. It stays stored,
+like every plan: nothing deletes plans.
+
+### Carrying out a plan
+
+`engine.runs` carries out an approved plan one step at a time, in the order the plan was checked
+in. `derrick plans run ID` does it from a terminal, asking before each step and after it.
+
+1. Before each step, Derrick looks at the project again. If its latest commit has changed, or a
+   file the plan changes was changed by something other than the plan's own steps, it refuses.
+   Without Git, it can only warn.
+2. Each step is a task with the purpose `execute`, in a session of its own. It is asked to carry
+   out only that step, and given the approved plan's text for it, never what an earlier step's
+   model said. It gets `instructions/executing.md`.
+3. It may change only the files the step names. A call that would change another file needs
+   `plan.out_of_scope`, which is always refused. Every other change needs permission exactly as
+   usual: approving the plan allowed nothing. Nothing that couldn't be undone is allowed, and
+   neither are `remember` and `submit_plan`.
+4. The model reports with `finish_step`, the only tool that needs `plan.report`. That records
+   what it said; it decides nothing.
+5. When the task ends, Derrick works out from the checkpoints what the step changed. Files it
+   changed that the step doesn't name, which only a command can do, are kept and listed, and
+   nothing else happens until the user keeps or undoes them.
+6. The user decides: the step is done, isn't done, retry, skip, or stop. Stopping undoes nothing.
+   When every step is done or skipped, the plan is `completed`.
+
+A step can fail `MAX_STEP_FAILURES` (3) times, then only be skipped or the plan stopped. Only
+attempts where the model had its chance count: it said the step failed, stopped without saying,
+ran out of turns or time, or the user said it wasn't done. A refusal, the user stopping it, or a
+failure of Derrick or the provider doesn't count. A step left running when Derrick stopped is
+recorded as interrupted, with what it changed, the next time the plan is opened, and is never
+taken to be done, even if the model had said so. Only one process at a time can carry out a plan,
+and every change to a step is refused if something else changed it first.
+
+Every attempt at a step is recorded with its session (`plan_attempts`), in the same transaction
+that starts it, so that everything the step changed can be found again from the checkpoints.
+
+### Undoing a step
+
+The user can undo the step waiting for their decision, never one they confirmed. Undo is a user
+action, not a tool: it goes through `execution.Undo`, so it is refused outside the terminal or if
+the config denies writing files, and it is in the audit log before anything changes. `runs`
+reaches it through its own `Restorer` interface, so it still doesn't import `execution`.
+
+1. Every checkpoint from every attempt at the step is combined into one change per file: from how
+   the file was before the step first touched it, which is how earlier steps left it, to how the
+   step last left it. Paths already undone are left out. The user can also undo only the files the
+   step doesn't name.
+2. If any of those checkpoints has expired, or a file the step is recorded as changing isn't in
+   them, nothing is undone or offered.
+3. Every file is looked at before anything changes. A file is marked as changed since if it isn't
+   as the step left it, if something else changed it between two of the step's operations, or if
+   an operation that changed it was interrupted, since then what it holds isn't known to be the
+   step's. Those are left alone unless the user chooses, and confirms, to lose what changed them.
+4. After the user chooses, everything is looked at again. If anything differs from what they were
+   shown, nothing is undone. Each file is checked once more just before it is changed.
+5. The audit log records the plan, step, attempt sessions, files, what had changed since, what was
+   interrupted, and the user's choice, before any file changes. What was put back is marked in its
+   checkpoints, so it is never undone twice.
+6. The step records whether it was undone `completely` or `partly`, and which files were left. A
+   step being checked becomes `blocked`; a failed or blocked one stays as it was. Its failures
+   don't change: the user can retry or skip it.
+
+While a plan is being carried out, chat's `/undo` refuses a change one of its steps made, and says
+to use `derrick plans run`. Skipping it would undo something older underneath it instead.
 
 ### Running out of road
 
@@ -159,8 +258,9 @@ The system message combines these, with earlier ones taking priority:
    user must approve each one's exact text.
 4. The workspace's, in `DERRICK.md`, if the user has approved its exact text.
 
-Agent-specific and task-specific instructions will be added when there is more than one kind of
-agent.
+A planning task also gets `instructions/planning.md`, and a task carrying out a step
+`instructions/executing.md`, right after Derrick's own. Agent-specific
+instructions will be added when there is more than one kind of agent.
 
 ## Tools
 
@@ -171,6 +271,9 @@ agent.
 | `edit_file`, `write_file` | `filesystem.write` | Asks, showing the difference |
 | `run_command` | `process.execute`, `filesystem.destroy` | Asks. Only exists if the sandbox works |
 | `remember` | `memory.write` | Always asks, whatever the config says |
+| `inspect_repository` | `filesystem.read` | Allowed. Uses Git only if the sandbox works |
+| `submit_plan` | `plan.propose` | Allowed, only in planning tasks. Saves a draft and changes no file |
+| `finish_step` | `plan.report` | Allowed, only in tasks carrying out a step. Says how it went, and decides nothing |
 
 `search_files` and `git` run programs without asking, so they get a stricter sandbox in which even the
 workspace is read-only. A repository's own Git settings can make Git run anything.
@@ -182,7 +285,9 @@ or the files can't be saved, it doesn't run.
 ### How permission is decided
 
 1. Browser tasks can never use files or commands, and tasks without a workspace have none to use.
-   Config can't change this.
+   Planning tasks can only read and propose a plan, and only planning tasks can propose one. A task
+   carrying out a step can change only the files the step names, can't do what couldn't be undone,
+   and is the only kind that can report on a step. Config can't change this.
 2. The user's config says allow, ask or deny. If a tool needs several permissions, the strictest
    rule wins.
 3. "Allow for session" covers the same tool with the same permissions, with any arguments. If the tool
@@ -304,6 +409,13 @@ In `derrick_engine.contracts`. Unknown fields are rejected, and objects are immu
 | `AgentCommand` | Request from an interface | Cannot claim an origin |
 | `ToolExecutor` | Runs tools for the runtime | Implemented by `ExecutionManager` |
 | `ExecutionResult` | A tool's outcome | Output is always marked untrusted |
+| `PlanDraft` | A plan as a model proposes it | Paths must stay inside the project and out of `.git` |
+| `Plan` | A checked plan and its status | Illegal status changes raise an error. Approval never grants permissions, and is refused while a question blocks it |
+| `TaskPurpose` | Whether a task chats, plans, or carries out a step | Defaults to chat, so older commands mean the same |
+| `StepScope` | The step an execute task carries out | Limits what it may change. Only execute tasks have one, and they must |
+| `StepRun` | How carrying out a step is going | Every change raises its revision, so two can't overwrite each other. Says whether it was undone completely or partly |
+| `StepAttempt` | One attempt at a step, and its session | Recorded with the step's start, in one transaction, so none of what a step changed is lost to undo |
+| `RepositoryProfile` | What looking at a project found | Its `facts` are what plans are checked against. Text from the project is cleaned and bounded |
 
 The interface for individual tools is `derrick_engine.tools.Tool`.
 

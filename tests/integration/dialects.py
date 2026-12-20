@@ -25,6 +25,10 @@ class Dialect:
         """Calls add({"a": 1}) and then now({})."""
         raise NotImplementedError
 
+    def call(self, name: str, arguments: dict[str, Any], id: str = "c") -> Reply:
+        """Calls one tool."""
+        raise NotImplementedError
+
     def error(self, status: int, message: str, **headers: str) -> Reply:
         raise NotImplementedError
 
@@ -72,6 +76,15 @@ class OpenAIDialect(Dialect):
             self.chunk(tool_calls=[part(0, '{"a"')]),
             self.chunk(tool_calls=[part(1, "", id="b", name="now")]),
             self.chunk(tool_calls=[part(0, ": 1}")]),
+            self.chunk("tool_calls"),
+        )
+
+    def call(self, name: str, arguments: dict[str, Any], id: str = "c") -> Reply:
+        start = {"index": 0, "id": id, "function": {"name": name, "arguments": ""}}
+        rest = {"index": 0, "function": {"arguments": json.dumps(arguments)}}
+        return self.stream(
+            self.chunk(tool_calls=[start]),
+            self.chunk(tool_calls=[rest]),
             self.chunk("tool_calls"),
         )
 
@@ -124,6 +137,10 @@ class OllamaDialect(Dialect):
         add = {"id": "a", "function": {"name": "add", "arguments": {"a": 1}}}
         now = {"function": {"name": "now", "arguments": {}}}  # older versions send no id
         return self.stream(self.chunk(tool_calls=[add]), self.chunk(tool_calls=[now]), self.DONE)
+
+    def call(self, name: str, arguments: dict[str, Any], id: str = "c") -> Reply:
+        tool_call = {"id": id, "function": {"name": name, "arguments": arguments}}
+        return self.stream(self.chunk(tool_calls=[tool_call]), self.DONE)
 
     def error(self, status: int, message: str, **headers: str) -> Reply:
         return Reply(to_json({"error": message}), status=status, headers=headers)

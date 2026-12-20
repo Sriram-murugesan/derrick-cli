@@ -148,6 +148,17 @@ class Records:
             rows = (await connection.execute(query)).mappings().all()
         return [_checkpoint(dict(row)) for row in rows]
 
+    async def for_session(self, session_id: str) -> list[Checkpoint]:
+        """A session's checkpoints, oldest first."""
+        query = (
+            select(_checkpoints)
+            .where(_checkpoints.c.session_id == session_id)
+            .order_by(_checkpoints.c.number)
+        )
+        async with self._engine.connect() as connection:
+            rows = (await connection.execute(query)).mappings().all()
+        return [_checkpoint(dict(row)) for row in rows]
+
     async def changes(self, checkpoint: Checkpoint) -> list[Change]:
         query = (
             select(_files).where(_files.c.checkpoint_id == checkpoint.id).order_by(_files.c.path)

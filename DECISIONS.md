@@ -277,6 +277,96 @@ failed on any task longer than a few steps. Now a limit per day counts as used u
 or second never does, and words like "billing" count only outside links. When there is no
 `Retry-After` header, the wait the message gives ("try again in 4.37s") is used.
 
+## 063: A plan is a proposal that Derrick checks for itself
+For Derrick 2.0, a model can propose a plan: requirements, how to tell they are met, and steps with
+the files they change. Derrick doesn't trust it. It checks every link, the order of the steps and
+each file against the project, all without a model, so the same plan always gets the same answer,
+and it lists every problem at once so the model can fix them together. Derrick rates each step's
+risk itself, from what the step does (deleting files, touching secrets, build or deployment files,
+uncommitted changes, many files). The model's own estimate can raise that rating but never lower it.
+Secrets are removed from a plan before it is kept. A plan may be kept as a draft before anyone
+approves it, and a draft nobody approves expires exactly seven days after it was made. Approving a
+plan never grants any permission: every step still goes through the permission manager.
+
+## 064: Derrick looks at a project without running anything in it
+To plan, the model needs to know what a project is, but must never be shown the whole of it.
+Derrick lists the files, reads a few manifests, and gives the model a summary of at most 6,000
+characters. It stops at 20,000 files or after 10 seconds. A repository's own Git settings can make
+Git run programs, so Git runs only in the sandbox, read-only, with those settings turned off. With
+no sandbox, Git isn't run at all. A project inside a repository that starts in a folder above it
+can't use Git either, because the sandbox shows only the project. Plans are then told that
+uncommitted changes aren't known, rather than that there is no repository. Test commands found in
+manifests are only reported, never run. Files that may hold secrets are listed but never read, and
+anything taken from the project's files is quoted, with control codes shown and secrets removed.
+
+## 065: A planning task proposes a plan and changes nothing
+A task's purpose is chat or plan, and it defaults to chat, so commands from older interfaces still
+mean the same and their schema version stays 1. A planning task may only read the project and
+propose a plan: the permission manager refuses every other tool, whatever the config allows, so a
+mistaken config can't let planning change files or run commands. Reading a sensitive file still
+asks. A plan can only be proposed by calling `submit_plan`, because a tool call has a schema every
+provider understands; Derrick doesn't parse plans out of text. The schema is written out without
+references, which some providers don't follow. Proposing needs `plan.propose`, allowed by default
+because saving a draft changes nothing and grants nothing; the config can deny it. Each plan is
+checked against a fresh look at the project, not the one the model saw. A model gets three tries a
+task, so a model that keeps failing can't loop. Plans are kept as whole documents in a `plans`
+table (database version 3); steps get a table of their own when Derrick runs them. A draft that
+expires is marked `expired` the next time plans are read, and plans are never deleted. The store
+can approve or reject a plan, but no tool can, so only the user decides. `inspect_repository` is
+offered to chat tasks too, since it only reads, as the other reading tools do.
+
+## 066: Plans are made and decided on from the terminal
+`derrick plan` runs a planning task and shows the plan as Derrick kept it, not the model's account
+of it, since only the kept plan was checked. `--revise` continues the plan's own session, so the
+model sees its earlier plan and the answers, and a plan now replaces the draft from the same
+session rather than the same task. The old version stays as `superseded`, and a failed revision
+leaves the draft as it was. Warnings about the project are kept with the plan, so they can be shown
+later. `derrick approve` and `derrick reject` use only the database: nothing that could act is
+started. The plan store still decides what may be approved, so `--yes` skips only the question,
+and without a terminal `--yes` is required. Plan IDs can be shortened, but only to a start that
+matches one plan. Reading a file that may hold secrets is asked about in a terminal, and refused
+without one, as in `derrick run`.
+
+## 067: Carrying out a plan, a step at a time, with the user deciding after each
+An approved plan is carried out one step at a time, each as a task of its own that can change only
+the files the step names. Approval still allows nothing, so each change needs permission as
+before. Calls that would change other files are refused by the permission manager, through a
+permission no config can give, like reading secrets is asked about. A command could change
+anything, so what it changed is found from its checkpoint afterwards. Changes outside the step
+are kept, not undone, because undoing could destroy the user's work too, and the user has to look
+at them before anything else runs. For that, nothing that couldn't be undone may run while
+carrying out a plan. A model's own account of a step only goes to the user; the next step is told
+what the plan says and what Derrick recorded, so that what one step read can't instruct the next.
+Three failed attempts at a step are allowed, counting only attempts the model failed, not
+refusals, interruptions or outages, which would otherwise use up the attempts for reasons that
+aren't the step's. Steps are kept in a `plan_steps` table (database version 4), and changed only
+if nothing else changed them first. A lock file stops two processes carrying out one plan. The
+project is checked before each step against the plan's Git baseline, allowing for the plan's own
+changes. This is the engine only; the command comes next.
+
+## 068: Plans are carried out from the terminal, and a step is undone as a whole
+`derrick plans run` carries out a plan interactively, asking before each step and after it, and
+needs a terminal, because each change still needs permission and only the user decides about a
+step. An approved plan is only started once the user agrees to carry out its first step, because
+starting it can't be taken back. Leaving it is always safe: running it again picks up where it
+was, starting with any step waiting for a decision, and never moves on by itself after finding a
+step interrupted.
+
+Undoing works on a whole step, and only on the newest one: the step waiting for the user's
+decision. Confirmed steps are final, so undoing never reaches under a later step. Everything every
+attempt changed is combined into one change per file, back to how the step found it, which keeps
+what earlier steps did. Undoing only some of a step without saying so would leave the project in
+a state nobody chose, so if any of the step's checkpoints expired, or a file it changed isn't in
+them, nothing is undone. Every file is looked at first, and again after the user chooses; if
+anything differs, nothing is undone. Files that changed since, and any changed by an interrupted
+operation, which can't be told apart from someone else's edit, are left alone unless the user
+chooses and confirms otherwise. If any are left, the step records that it was only partly undone,
+and which files. Each attempt's session is kept in a new table (database version 5), so that none
+of a step's changes are lost to undo. While a plan is being carried out, chat's `/undo` refuses a
+change one of its steps made, since undoing it alone would leave the step's record wrong and
+skipping it would undo something older underneath. Undo is reached from `runs` through an
+interface, so `runs` still can't restore files by itself.
+
 ## Open questions
 
 - **Ollama's `truncate` and `shift` options** should make prompts that are too long fail instead

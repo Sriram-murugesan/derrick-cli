@@ -147,7 +147,10 @@ class TestExistingUser:
 
         assert settings.read_bytes() == before
         with sqlite3.connect(old_data) as database:
-            assert database.execute("PRAGMA user_version").fetchone() == (2,)
+            assert database.execute("PRAGMA user_version").fetchone() == (5,)
+            assert database.execute("SELECT count(*) FROM plans").fetchone() == (0,)
+            assert database.execute("SELECT count(*) FROM plan_steps").fetchone() == (0,)
+            assert database.execute("SELECT count(*) FROM plan_attempts").fetchone() == (0,)
         database.close()
         backup = old_data.with_name("derrick.db.1.backup")
         with sqlite3.connect(backup) as copy:

@@ -20,13 +20,23 @@ from derrick_engine.config import (
     load_config,
     set_default_model,
 )
-from derrick_engine.contracts import Permission, ProviderError, TaskOrigin
+from derrick_engine.contracts import (
+    Permission,
+    Plan,
+    PlanStatus,
+    ProviderError,
+    TaskOrigin,
+    utc_now,
+)
 from derrick_engine.host import open_engine
 from derrick_engine.instructions import (
     WORKSPACE_FILE,
     InstructionError,
     read_workspace_instructions,
 )
+from derrick_engine.plans import PlanError, PlanStore, StepStore
+from derrick_engine.runs import RunError
+from derrick_engine.runtime import CommandError
 from derrick_engine.sandbox import Workspace, WorkspaceError
 from derrick_engine.sessions import SessionError, SessionInfo, SessionStore
 from derrick_engine.storage import Database, StorageError, data_dir
@@ -41,6 +51,9 @@ from derrick_cli.chat import Chat
 from derrick_cli.doctor import Doctor
 from derrick_cli.logo import logo
 from derrick_cli.models import UsageError, default_model, parse_model
+from derrick_cli.plan_run import run_plan
+from derrick_cli.plan_view import plans_table, progress_table, short_id, show_plan, summary
+from derrick_cli.planning import make_plan
 from derrick_cli.run import run_task
 from derrick_cli.setup import set_up
 from derrick_cli.terminal import ORANGE, Terminal
@@ -55,12 +68,14 @@ app = typer.Typer(
 models_app = typer.Typer(help="Choose which model to use.", no_args_is_help=True)
 tools_app = typer.Typer(help="See what Derrick can do.", no_args_is_help=True)
 sessions_app = typer.Typer(help="Saved conversations.", no_args_is_help=True)
+plans_app = typer.Typer(help="Plans Derrick proposed.", no_args_is_help=True)
 auth_app = typer.Typer(help="Your API keys.", no_args_is_help=True)
 providers_app = typer.Typer(help="Where models come from.", no_args_is_help=True)
 config_app = typer.Typer(help="Your settings.")
 app.add_typer(models_app, name="models")
 app.add_typer(tools_app, name="tools")
 app.add_typer(sessions_app, name="sessions")
+app.add_typer(plans_app, name="plans")
 app.add_typer(auth_app, name="auth")
 app.add_typer(providers_app, name="providers")
 app.add_typer(config_app, name="config")
@@ -116,7 +131,16 @@ def _run(work: Coroutine[Any, Any, None], terminal: Terminal = terminal) -> None
     except ProviderError as exc:
         terminal.error(auth.explain(exc))
         raise typer.Exit(1) from None
-    except (ConfigError, SessionError, StorageError, UsageError, WorkspaceError) as exc:
+    except (
+        CommandError,
+        ConfigError,
+        PlanError,
+        RunError,
+        SessionError,
+        StorageError,
+        UsageError,
+        WorkspaceError,
+    ) as exc:
         terminal.error(str(exc))
         raise typer.Exit(1) from None
     except (KeyboardInterrupt, EOFError):
@@ -568,6 +592,224 @@ def delete_session(
             terminal.say("Deleted.")
 
     _run(delete())
+
+
+@app.command()
+def plan(
+    goal: Annotated[
+        str,
+        typer.Argument(
+            help='What to plan, or "-" to read it from the input. With --revise, your answers '
+            "or the changes you want."
+        ),
+    ],
+    model: ModelOption = None,
+    workspace: WorkspaceOption = None,
+    revise: Annotated[
+        str | None,
+        typer.Option(
+            "--revise",
+            metavar="ID",
+            help="Revise a draft: answer its questions, or change it.",
+        ),
+    ] = None,
+) -> None:
+    """Ask for a plan, without changing anything.
+
+    Derrick looks at the project, the model proposes a plan, and Derrick checks it, works out its
+    risk and keeps it as a draft for you to approve. The plan goes to standard output, and
+    progress to standard error. Exit codes: 0 a draft was kept, 1 none was, 2 wrong usage,
+    130 interrupted.
+    """
+    progress = Terminal(Console(stderr=True, highlight=False))
+    _run(_plan(progress, goal, model, workspace, revise), progress)
+
+
+async def _plan(
+    progress: Terminal, goal: str, model: str | None, directory: Path | None, revise: str | None
+) -> None:
+    if goal == "-":
+        goal = sys.stdin.read()
+    if not goal.strip():
+        raise UsageError("say what to plan" if revise is None else "say what to change")
+    if revise and directory:
+        raise UsageError("a plan already has its own project, so leave out --workspace")
+    config = load_config()
+    auth.warn_about_old_file(progress, config)
+    chosen = parse_model(model, config) if model else default_model(config)
+    workspace = _find_workspace(directory)
+    async with open_engine(config, TaskOrigin.CLI) as engine:
+        session_id = None
+        if revise:
+            earlier = await engine.plans.find(revise)
+            if earlier.status is not PlanStatus.DRAFT:
+                raise PlanError(
+                    f"plan {short_id(earlier)} is {earlier.status.value}, so can't be revised"
+                    + _hint(earlier)
+                )
+            workspace = Workspace(earlier.workspace).root
+            session_id = earlier.session_id
+            goal = (
+                f"Revise plan {short_id(earlier)} (version {earlier.version}) and submit it again. "
+                f"My answers and changes:\n\n{goal}"
+            )
+        if workspace is None:
+            raise UsageError(
+                "this directory is too broad or private to plan for. Start Derrick in a "
+                "project's directory, or use --workspace"
+            )
+        if _has_unapproved_instructions(engine.approvals.is_approved, workspace):
+            progress.say(
+                f"Ignoring {WORKSPACE_FILE}, because you haven't approved it in a chat.", "yellow"
+            )
+        made = await make_plan(
+            engine, progress, goal=goal, model=chosen, workspace=workspace, session_id=session_id
+        )
+    if made is None:
+        progress.error("no plan was kept.")
+        raise typer.Exit(1)
+    terminal.show(show_plan(made, utc_now()))
+    _say_what_next(progress, made)
+
+
+def _say_what_next(output: Terminal, plan: Plan) -> None:
+    if plan.status is not PlanStatus.DRAFT:
+        return
+    if plan.has_blocking_questions:
+        output.say(f'To answer its questions: derrick plan --revise {short_id(plan)} "…"', "dim")
+    else:
+        output.say(
+            f"To approve it: derrick approve {short_id(plan)}. That doesn't carry it out by "
+            "itself.",
+            "dim",
+        )
+
+
+def _hint(plan: Plan) -> str:
+    """What to do instead, for a plan that can't be approved or revised."""
+    match plan.status:
+        case PlanStatus.EXPIRED:
+            return '. Make a new one: derrick plan "…"'
+        case PlanStatus.SUPERSEDED:
+            return ". A newer version replaced it: derrick plans list"
+        case PlanStatus.DRAFT if plan.has_blocking_questions:
+            return f'. Answer them first: derrick plan --revise {short_id(plan)} "…"'
+        case _:
+            return ""
+
+
+@plans_app.command("list")
+def list_plans(workspace: WorkspaceOption = None) -> None:
+    """List a project's plans, newest first."""
+
+    async def show() -> None:
+        directory = _find_workspace(workspace)
+        if directory is None:
+            raise UsageError("this directory is too broad or private to have plans")
+        async with await Database.open() as database:
+            plans = await PlanStore(database).for_workspace(directory)
+        if not plans:
+            terminal.say('There are none yet. To ask for one: derrick plan "…"')
+            return
+        terminal.show(plans_table(plans))
+        terminal.say("To see one: derrick plans show ID", "dim")
+
+    _run(show())
+
+
+@plans_app.command("show")
+def show_one_plan(plan_id: Annotated[str, typer.Argument(metavar="ID")]) -> None:
+    """Show a plan in full."""
+
+    async def show() -> None:
+        async with await Database.open() as database:
+            found = await PlanStore(database).find(plan_id)
+            runs = await StepStore(database).steps(found.id)
+        terminal.show(show_plan(found, utc_now()))
+        if runs:
+            terminal.say()
+            terminal.show(progress_table(found, runs))
+        _say_what_next(terminal, found)
+        if found.status in {PlanStatus.APPROVED, PlanStatus.IN_PROGRESS}:
+            terminal.say(f"To carry it out: derrick plans run {short_id(found)}", "dim")
+
+    _run(show())
+
+
+@plans_app.command("run")
+def run_one_plan(
+    plan_id: Annotated[str, typer.Argument(metavar="ID")], model: ModelOption = None
+) -> None:
+    """Carry out an approved plan, a step at a time, or carry on with one.
+
+    Each step may change only the files the plan names for it, and each change still needs your
+    permission. After each step you check it and decide what happens next: nothing goes on
+    without you. Needs a terminal.
+    """
+    _run(_run_plan(plan_id, model))
+
+
+async def _run_plan(plan_id: str, model: str | None) -> None:
+    if not terminal.interactive:
+        raise UsageError("carrying out a plan needs a terminal, to ask you as it goes")
+    config = load_config()
+    auth.warn_about_old_file(terminal, config)
+    chosen = parse_model(model, config) if model else default_model(config)
+    async with open_engine(config, TaskOrigin.CLI) as engine:
+        found = await engine.plans.find(plan_id)
+        if found.status not in {PlanStatus.APPROVED, PlanStatus.IN_PROGRESS}:
+            raise PlanError(
+                f"plan {short_id(found)} is {found.status.value}, so it can't be carried out"
+                + (". Approve it first" if found.status is PlanStatus.DRAFT else "")
+            )
+        await run_plan(engine, terminal, found, chosen)
+
+
+YesOption = Annotated[bool, typer.Option("--yes", "-y", help="Don't ask to confirm.")]
+
+
+@app.command()
+def approve(plan_id: Annotated[str, typer.Argument(metavar="ID")], yes: YesOption = False) -> None:
+    """Approve a plan. That allows nothing by itself: carry it out with derrick plans run."""
+    _run(_decide(plan_id, PlanStatus.APPROVED, yes))
+
+
+@app.command()
+def reject(plan_id: Annotated[str, typer.Argument(metavar="ID")], yes: YesOption = False) -> None:
+    """Reject a plan. It is kept, so you can still see it."""
+    _run(_decide(plan_id, PlanStatus.REJECTED, yes))
+
+
+async def _decide(plan_id: str, decision: PlanStatus, yes: bool) -> None:
+    """Only the store decides whether a plan may be approved or rejected; --yes skips asking."""
+    word = "approve" if decision is PlanStatus.APPROVED else "reject"
+    # Only the database: no model, tool or runtime is started, so deciding can't run anything.
+    async with await Database.open() as database:
+        store = PlanStore(database)
+        found = await store.find(plan_id)
+        possible = found.status is PlanStatus.DRAFT and not (
+            decision is PlanStatus.APPROVED and found.has_blocking_questions
+        )
+        if possible and not yes:
+            if not terminal.interactive:
+                raise UsageError(f"to {word} a plan without a terminal, add --yes")
+            terminal.show(summary(found))
+            if terminal.ask(f"{word.capitalize()} it? [y/N] ").strip().lower() not in {"y", "yes"}:
+                terminal.say("Nothing was changed.")
+                return
+        try:
+            decided = await store.decide(found.id, decision)
+        except PlanError as exc:
+            raise PlanError(f"{exc}{_hint(found)}") from None
+    if decided.status is PlanStatus.APPROVED:
+        terminal.say(
+            f"Approved plan {short_id(decided)}. That allows nothing by itself: each change "
+            "will still need your permission.",
+            "green",
+        )
+        terminal.say(f"To carry it out: derrick plans run {short_id(decided)}", "dim")
+    else:
+        terminal.say(f"Rejected plan {short_id(decided)}. It's kept, so you can still see it.")
 
 
 def _fail(message: str) -> int:

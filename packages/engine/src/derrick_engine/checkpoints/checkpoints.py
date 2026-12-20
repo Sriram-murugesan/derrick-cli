@@ -3,11 +3,12 @@
 import asyncio
 import fcntl
 import hashlib
+import itertools
 import json
 import logging
 import os
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import BinaryIO
@@ -21,11 +22,13 @@ from derrick_engine.checkpoints.readers import Identify, Known, Measure, Save
 from derrick_engine.checkpoints.records import (
     KEPT_PER_WORKSPACE,
     Change,
+    ChangeStatus,
     Checkpoint,
     CheckpointError,
     CheckpointStatus,
     Records,
 )
+from derrick_engine.checkpoints.undoing import Combined
 from derrick_engine.config import CheckpointSettings
 from derrick_engine.contracts import Contract
 from derrick_engine.sandbox import Entry, Identity, Tree, Workspace, WorkspaceError, find_hidden
@@ -161,6 +164,71 @@ class Checkpoints:
             return await asyncio.to_thread(self._compare_all, checkpoint, workspace, False)
         return await self._records.changes(checkpoint)
 
+    async def changed_in(self, session_id: str, workspace: Workspace) -> tuple[list[str], bool]:
+        """Every path that operations in a session changed, and whether that is all of them.
+
+        Where an operation was interrupted before what it changed was recorded, every path it
+        could have changed is included. If a checkpoint has expired, what it changed is no
+        longer known. Files hidden from commands, such as those that may hold secrets, aren't
+        saved, so changes to them aren't seen.
+        """
+        changed: set[str] = set()
+        complete = True
+        for checkpoint in await self._records.for_session(session_id):
+            match checkpoint.status:
+                case CheckpointStatus.UNCHANGED:
+                    continue
+                case CheckpointStatus.EXPIRED:
+                    complete = False
+                case CheckpointStatus.OPEN if not checkpoint.whole:
+                    changed.update(c.path for c in await self._records.changes(checkpoint))
+                case _:
+                    changed.update(
+                        change.path
+                        for change in await self.changes(checkpoint, workspace)
+                        if change.before != change.after
+                        and change.status is not ChangeStatus.RESTORED
+                    )
+        return sorted(changed), complete
+
+    async def combine(
+        self,
+        sessions: Sequence[str],
+        workspace: Workspace,
+        only: Collection[str] | None = None,
+    ) -> tuple[list[Combined], set[str]]:
+        """What operations in the sessions changed that hasn't been undone, one change per path.
+
+        `sessions` are taken in order, each oldest first. Also returns every path any of them is
+        known to have changed, undone or not. Raises `CheckpointError` if any has expired, or
+        what one saved is missing: then what they changed can't all be put back.
+        """
+        found: dict[str, list[tuple[Checkpoint, Change]]] = {}
+        known: set[str] = set()
+        for session in sessions:
+            for checkpoint in await self._records.for_session(session):
+                if checkpoint.status is CheckpointStatus.EXPIRED:
+                    raise CheckpointError(
+                        "some of what it changed is no longer saved, because its checkpoints "
+                        "expired, so none of it can be undone"
+                    )
+                if checkpoint.status is CheckpointStatus.UNCHANGED:
+                    continue
+                recorded = await self._records.changes(checkpoint)
+                known.update(change.path for change in recorded)
+                if checkpoint.status is CheckpointStatus.UNDONE:
+                    continue
+                changes = await self.changes(checkpoint, workspace)
+                known.update(change.path for change in changes)
+                settled = {c.path for c in recorded if c.status is not ChangeStatus.PENDING}
+                for change in changes:
+                    if change.path in settled or change.status is not ChangeStatus.PENDING:
+                        continue
+                    if only is not None and change.path not in only:
+                        continue
+                    found.setdefault(change.path, []).append((checkpoint, change))
+        return [_combine(path, sources) for path, sources in sorted(found.items())], known
+
     async def update(
         self, checkpoint: Checkpoint, status: CheckpointStatus, changes: Sequence[Change]
     ) -> None:
@@ -281,6 +349,24 @@ class Checkpoints:
             snapshot = _Snapshot.model_validate_json(path.read_text())
             used.update(entry.content for entry in snapshot.files.values())
         self.contents.remove_unused(used)
+
+
+def _combine(path: str, sources: list[tuple[Checkpoint, Change]]) -> Combined:
+    def unknown(checkpoint: Checkpoint) -> bool:
+        return checkpoint.status is CheckpointStatus.OPEN
+
+    gap = any(
+        not unknown(earlier) and later.before != change.after
+        for (earlier, change), (_, later) in itertools.pairwise(sources)
+    )
+    return Combined(
+        path=path,
+        before=sources[0][1].before,
+        after=sources[-1][1].after,
+        interrupted=any(unknown(checkpoint) for checkpoint, _ in sources),
+        gap=gap,
+        sources=tuple(sources),
+    )
 
 
 def identify_file(path: str, info: os.stat_result, file: BinaryIO) -> str:

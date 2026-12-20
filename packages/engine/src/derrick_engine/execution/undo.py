@@ -3,10 +3,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import Callable
-from dataclasses import dataclass, field
-from datetime import datetime
-from enum import StrEnum
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from time import monotonic
 
@@ -19,7 +16,14 @@ from derrick_engine.checkpoints import (
     CheckpointError,
     Checkpoints,
     CheckpointStatus,
+    Combined,
     DamagedError,
+    StepUndoPlan,
+    UndoAction,
+    UndoError,
+    UndoFile,
+    UndoPlan,
+    UndoResult,
     identify_file,
 )
 from derrick_engine.config import PermissionRule
@@ -37,72 +41,10 @@ logger = logging.getLogger(__name__)
 
 _MAX_AUDITED = 50
 _CHANGED = "it has changed since"
+_INTERRUPTED = "an operation that changed it was interrupted, so it may hold others' changes"
 
-
-class UndoError(Exception):
-    """Nothing was undone. The message is safe to show."""
-
-
-class UndoAction(StrEnum):
-    RESTORE = "restore"
-    """Put back what it was before."""
-    BRING_BACK = "bring back"
-    """Create it again."""
-    REMOVE = "remove"
-
-
-@dataclass(frozen=True)
-class UndoFile:
-    path: str
-    action: UndoAction
-    conflict: bool
-    """It has changed since the operation, so undoing would lose that too."""
-    change: Change
-    now: Entry | None
-    """What was there when the user was shown this."""
-
-
-@dataclass(frozen=True)
-class UndoPlan:
-    """What undoing would do, to show the user first."""
-
-    checkpoint: Checkpoint
-    files: tuple[UndoFile, ...]
-
-    @property
-    def tool(self) -> str:
-        return self.checkpoint.tool
-
-    @property
-    def subject(self) -> str:
-        """Such as the command that ran."""
-        return self.checkpoint.subject
-
-    @property
-    def created_at(self) -> datetime:
-        return self.checkpoint.created_at
-
-    @property
-    def session_id(self) -> str:
-        return self.checkpoint.session_id
-
-    @property
-    def interrupted(self) -> bool:
-        """It never finished, so changes by others can't be told apart from its own."""
-        return self.checkpoint.status is CheckpointStatus.OPEN
-
-    @property
-    def conflicts(self) -> tuple[UndoFile, ...]:
-        return tuple(file for file in self.files if file.conflict)
-
-
-@dataclass
-class UndoResult:
-    done: list[str] = field(default_factory=list)
-    kept: list[tuple[str, str]] = field(default_factory=list)
-    """Paths left as they are, and why."""
-    failed: list[tuple[str, str]] = field(default_factory=list)
-    """Paths that couldn't be changed, and why. Undoing again tries them again."""
+type Guard = Callable[[str], Awaitable[str | None]]
+"""Why the changes made in a session may not be undone one at a time, if so."""
 
 
 class Undo:
@@ -115,11 +57,14 @@ class Undo:
         permissions: PermissionManager,
         audit: AuditLog,
         origin: TaskOrigin,
+        guard: Guard | None = None,
     ) -> None:
+        """`guard` keeps changes that must be undone together, such as a plan's step, whole."""
         self._checkpoints = checkpoints
         self._permissions = permissions
         self._audit = audit
         self._origin = origin
+        self._guard = guard
 
     async def preview(self, directory: Path) -> UndoPlan | None:
         """The latest operation in a workspace that can be undone. Changes nothing.
@@ -133,6 +78,9 @@ class Undo:
                     changes = await self._checkpoints.changes(checkpoint, workspace)
                     plan = await asyncio.to_thread(_plan, checkpoint, changes, workspace)
                     if plan.files:
+                        if self._guard and (why := await self._guard(checkpoint.session_id)):
+                            # Skipping it would undo something older underneath it instead.
+                            raise UndoError(why)
                         return plan
         except (CheckpointError, WorkspaceError) as exc:
             raise UndoError(str(exc)) from None
@@ -161,6 +109,165 @@ class Undo:
             await self._record(plan, {}, {file.path for file in plan.files})
         except SQLAlchemyError as exc:
             raise UndoError(f"the database failed: {type(exc).__name__}") from None
+
+    async def preview_step(
+        self,
+        directory: Path,
+        sessions: Sequence[str],
+        only: Collection[str] | None = None,
+        expected: Collection[str] = (),
+    ) -> StepUndoPlan:
+        """What undoing everything the sessions changed would do. Changes nothing.
+
+        Every file is looked at before anything is undone. Raises `UndoError` if any of what
+        they changed is no longer known, including any of the `expected` paths, so that only
+        some of it can't be undone unawares.
+        """
+        try:
+            workspace = await asyncio.to_thread(self._open, directory)
+            async with self._checkpoints.lock(workspace):
+                return await self._preview_step(workspace, sessions, only, expected)
+        except (CheckpointError, WorkspaceError) as exc:
+            raise UndoError(str(exc)) from None
+        except OSError as exc:
+            raise UndoError(exc.strerror or type(exc).__name__) from None
+        except SQLAlchemyError as exc:
+            raise UndoError(f"the database failed: {type(exc).__name__}") from None
+
+    async def apply_step(
+        self, plan: StepUndoPlan, *, overwrite: bool, details: Mapping[str, object]
+    ) -> UndoResult:
+        """Undo what the user was shown, recording `details` in the audit log first.
+
+        Refused, with nothing changed, if anything is no longer as the user was shown. Files that
+        had changed already are left alone, unless the user said to `overwrite` them. Once
+        started, this finishes even if cancelled. Raises `UndoError`.
+        """
+        work = asyncio.create_task(self._apply_step(plan, overwrite, details))
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            await asyncio.wait([work])
+            raise
+
+    async def _preview_step(
+        self,
+        workspace: Workspace,
+        sessions: Sequence[str],
+        only: Collection[str] | None,
+        expected: Collection[str] = (),
+    ) -> StepUndoPlan:
+        combined, known = await self._checkpoints.combine(sessions, workspace, only)
+        if missing := sorted(set(expected) - known):
+            raise UndoError(
+                "what it did to "
+                + ", ".join(missing[:5])
+                + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+                + " is no longer saved, so none of it can be undone"
+            )
+        files = await asyncio.to_thread(_step_files, combined, workspace)
+        chosen = {file.path for file in files}
+        return StepUndoPlan(
+            workspace=workspace.root,
+            sessions=tuple(sessions),
+            files=files,
+            combined=tuple(c for c in combined if c.path in chosen),
+            only=None if only is None else frozenset(only),
+        )
+
+    async def _apply_step(
+        self, plan: StepUndoPlan, overwrite: bool, details: Mapping[str, object]
+    ) -> UndoResult:
+        start = monotonic()
+        try:
+            workspace = await asyncio.to_thread(self._open, plan.workspace)
+            async with self._checkpoints.lock(workspace):
+                now = await self._preview_step(workspace, plan.sessions, plan.only)
+                if not now.same_as(plan):
+                    raise UndoError(
+                        "the files have changed since you were shown what would be undone, so "
+                        "nothing was undone. Look again"
+                    )
+                entry = self._step_audit_entry(plan, overwrite, details)
+                try:
+                    await self._audit.record_decision(entry)
+                except Exception as exc:
+                    raise UndoError(
+                        f"it can't be recorded in the audit log ({type(exc).__name__}), "
+                        "so nothing was changed"
+                    ) from exc
+                result = await asyncio.to_thread(
+                    _Restoration(plan.files, workspace, self._checkpoints, overwrite).run
+                )
+                outcome = ExecutionResult(
+                    call_id=entry.id,
+                    tool_name="undo_step",
+                    status=ExecutionStatus.SUCCESS
+                    if len(result.done) == len(plan.files)
+                    else ExecutionStatus.ERROR,
+                    error=None
+                    if len(result.done) == len(plan.files)
+                    else (
+                        f"{len(plan.files) - len(result.done)} of {len(plan.files)} files "
+                        "were left as they are"
+                    ),
+                    duration_seconds=monotonic() - start,
+                )
+                try:
+                    await self._record_step(plan, set(result.done))
+                    await self._audit.record_result(entry.id, outcome)
+                except Exception:
+                    # What was put back is now as it was before, so it won't be undone again.
+                    logger.exception("Could not record an undo")
+            return result
+        except (CheckpointError, WorkspaceError) as exc:
+            raise UndoError(str(exc)) from None
+        except OSError as exc:
+            raise UndoError(exc.strerror or type(exc).__name__) from None
+        except SQLAlchemyError as exc:
+            raise UndoError(f"the database failed: {type(exc).__name__}") from None
+
+    def _step_audit_entry(
+        self, plan: StepUndoPlan, overwrite: bool, details: Mapping[str, object]
+    ) -> AuditEntry:
+        newest = plan.combined[-1].sources[-1][0] if plan.combined else None
+        record = {
+            **details,
+            "sessions": list(plan.sessions),
+            "only": sorted(plan.only)[:_MAX_AUDITED] if plan.only is not None else None,
+            "overwrite": overwrite,
+            "files": len(plan.files),
+            "paths": [file.path for file in plan.files[:_MAX_AUDITED]],
+            "changed_since": [file.path for file in plan.conflicts[:_MAX_AUDITED]],
+            "interrupted": [file.path for file in plan.interrupted[:_MAX_AUDITED]],
+        }
+        return AuditEntry(
+            task_id=newest.task_id if newest else plan.sessions[-1],
+            session_id=plan.sessions[-1],
+            origin=self._origin.value,
+            tool="undo_step",
+            arguments=json.dumps(record),
+            decision=AuditDecision.ALLOWED,
+            decided_by=DecidedBy.USER.value,
+        )
+
+    async def _record_step(self, plan: StepUndoPlan, done: set[str]) -> None:
+        """Mark what was put back, so that it isn't undone again."""
+        restored: dict[str, tuple[Checkpoint, list[Change]]] = {}
+        for combined in plan.combined:
+            for checkpoint, change in combined.sources:
+                _, changes = restored.setdefault(checkpoint.id, (checkpoint, []))
+                if combined.path in done:
+                    changes.append(change.model_copy(update={"status": ChangeStatus.RESTORED}))
+        for checkpoint, changes in restored.values():
+            if not changes:
+                continue
+            everything = await self._checkpoints.changes(checkpoint, self._open(plan.workspace))
+            left = {c.path for c in everything if c.status is ChangeStatus.PENDING} - {
+                c.path for c in changes
+            }
+            status = CheckpointStatus.UNDONE if not left else checkpoint.status
+            await self._checkpoints.update(checkpoint, status, changes)
 
     def _open(self, directory: Path) -> Workspace:
         if self._origin is not TaskOrigin.CLI:
@@ -238,7 +345,28 @@ class Undo:
         await self._checkpoints.update(plan.checkpoint, status, changes)
 
     def _restore(self, plan: UndoPlan, workspace: Workspace, overwrite: bool) -> UndoResult:
-        return _Restoration(plan, workspace, self._checkpoints, overwrite).run()
+        return _Restoration(plan.files, workspace, self._checkpoints, overwrite).run()
+
+
+def _step_files(combined: Sequence[Combined], workspace: Workspace) -> tuple[UndoFile, ...]:
+    """What undoing would do to each path, and whether it changed since the step changed it."""
+    tree = Tree(workspace)
+    files: list[UndoFile] = []
+    for change in combined:
+        try:
+            now = tree.state(change.path, identify_file)
+        except PermissionError:
+            now = change.after  # checked again after making its directory readable
+        if now == change.before:
+            continue  # already as it was
+        if change.before is None:
+            action = UndoAction.REMOVE
+        else:
+            action = UndoAction.BRING_BACK if now is None else UndoAction.RESTORE
+        conflict = change.interrupted or change.gap or now != change.after
+        net = Change(path=change.path, before=change.before, after=change.after)
+        files.append(UndoFile(change.path, action, conflict, net, now, change.interrupted))
+    return tuple(files)
 
 
 def _plan(checkpoint: Checkpoint, changes: list[Change], workspace: Workspace) -> UndoPlan:
@@ -266,9 +394,13 @@ class _Restoration:
     """Changes one file at a time, in an order that works, and carries on after failures."""
 
     def __init__(
-        self, plan: UndoPlan, workspace: Workspace, checkpoints: Checkpoints, overwrite: bool
+        self,
+        files: Sequence[UndoFile],
+        workspace: Workspace,
+        checkpoints: Checkpoints,
+        overwrite: bool,
     ) -> None:
-        self._plan = plan
+        self._files = files
         self._tree = Tree(workspace)
         self._contents = checkpoints.contents
         self._result = UndoResult()
@@ -279,9 +411,9 @@ class _Restoration:
 
     def run(self) -> UndoResult:
         files: list[UndoFile] = []
-        for file in self._plan.files:
+        for file in self._files:
             if file.conflict and not self._overwrite:
-                self._keep(file, _CHANGED)
+                self._keep(file, _INTERRUPTED if file.interrupted else _CHANGED)
             else:
                 files.append(file)
         outside_in = sorted(files, key=lambda file: file.path.count("/"))

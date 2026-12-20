@@ -151,6 +151,7 @@ class TaskRun:
             memories=[memory.text for memory in await self._memory.list(workspace)]
             if self._memory and workspace
             else (),
+            purpose=self.task.purpose,
         )
         tools = tuple(self._tools.definitions(self.task))
         model = self.task.model
