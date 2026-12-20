@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from derrick_engine.checkpoints import Checkpoints
+from derrick_engine.checkpoints import Checkpoints, Keep
 from derrick_engine.checkpoints.readers import Identify
 from derrick_engine.config import CheckpointSettings, Config
 from derrick_engine.contracts import (
@@ -72,6 +72,7 @@ class Derrick:
         origin: TaskOrigin = TaskOrigin.CLI,
         limits: CheckpointSettings | None = None,
         share_sensitive: bool = False,
+        keep: Keep | None = None,
         **rules: str,
     ) -> None:
         names = {name.replace("_", "."): rule for name, rule in rules.items()}
@@ -80,7 +81,7 @@ class Derrick:
         self.workspace = workspace
         self.audit = AuditLog(database)
         self.checkpoints = Checkpoints(
-            database, limits or config.checkpoints, share_sensitive=share_sensitive
+            database, limits or config.checkpoints, share_sensitive=share_sensitive, keep=keep
         )
         self.manager = ExecutionManager(
             registry=create_tools(sandbox),
@@ -941,6 +942,47 @@ class TestRecords:
         for _ in range(2):
             await derrick.undo_latest()
         assert (derrick.workspace / "a").read_text() == "2"
+        assert await derrick.nothing_to_undo()
+
+    @pytest.mark.parametrize("found", ["the session", "unknown", "failing"])
+    async def test_some_are_kept_beyond_the_number(
+        self,
+        database: Database,
+        workspace: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        private_home: Path,
+        found: str,
+    ) -> None:
+        # Kept if their session must be kept, and if that can't be told. Never lost by mistake.
+        async def keep() -> set[str] | None:
+            if found == "failing":
+                raise RuntimeError("the database is busy")
+            return {"the-session"} if found == "the session" else None
+
+        monkeypatch.setattr("derrick_engine.checkpoints.checkpoints.KEPT_PER_WORKSPACE", 2)
+        derrick = Derrick(database, workspace, None, keep=keep)
+        for text in ("1", "2", "3", "4"):
+            await derrick.write("a", text)
+        for _ in range(4):
+            await derrick.undo_latest()
+        assert not (workspace / "a").exists()
+
+    async def test_others_still_expire(
+        self,
+        database: Database,
+        workspace: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        private_home: Path,
+    ) -> None:
+        async def keep() -> set[str]:
+            return {"another session"}
+
+        monkeypatch.setattr("derrick_engine.checkpoints.checkpoints.KEPT_PER_WORKSPACE", 2)
+        derrick = Derrick(database, workspace, None, keep=keep)
+        for text in ("1", "2", "3", "4"):
+            await derrick.write("a", text)
+        for _ in range(2):
+            await derrick.undo_latest()
         assert await derrick.nothing_to_undo()
 
     async def test_unneeded_copies_are_removed(

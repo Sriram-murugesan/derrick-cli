@@ -460,6 +460,26 @@ class TestStore:
             count = (await connection.execute(text("SELECT count(*) FROM plans"))).scalar()
         assert count == 2
 
+    async def test_a_plan_with_a_status_no_longer_used_is_left_out_but_kept(
+        self, database: Database, workspace: Path
+    ) -> None:
+        # "failed" was never given to a plan, but if one had it, it mustn't stop the rest.
+        store = PlanStore(database, Clock())
+        saved = await store.save(make_plan(workspace))
+        document = json.loads(saved.model_dump_json())
+        document.update(id="old", status="failed")
+        async with database.engine.begin() as connection:
+            await connection.execute(
+                text("INSERT INTO plans VALUES ('old', :w, 's', 't2', 'failed', :c, :d)"),
+                {"w": resolved(workspace), "c": NOW.isoformat(), "d": json.dumps(document)},
+            )
+        assert [plan.id for plan in await store.for_workspace(workspace)] == [saved.id]
+        with pytest.raises(PlanError, match="damaged"):
+            await store.get("old")
+        async with database.engine.connect() as connection:
+            count = (await connection.execute(text("SELECT count(*) FROM plans"))).scalar()
+        assert count == 2
+
     async def test_two_processes_saving_at_once(self, tmp_path: Path, workspace: Path) -> None:
         path = tmp_path / "shared.db"
         async with await Database.open(path) as one, await Database.open(path) as two:

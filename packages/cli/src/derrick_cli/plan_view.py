@@ -68,6 +68,10 @@ def progress_table(plan: Plan, runs: Sequence[StepRun]) -> RenderableType:
             state.append(", partly undone", "bold yellow")
         elif run.undone is StepUndone.COMPLETELY:
             state.append(", undone", "dim")
+        elif run.outside_undone is StepUndone.PARTLY:
+            state.append(", other files partly undone", "bold yellow")
+        elif run.outside_undone is StepUndone.COMPLETELY:
+            state.append(", other files undone", "dim")
         table.add_row(
             f"{number}.",
             Text(f"{safe(titles.get(run.step_id, run.step_id))} [{safe(run.step_id)}]"),

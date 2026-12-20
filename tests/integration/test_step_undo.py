@@ -15,18 +15,21 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from derrick_engine.checkpoints import CheckpointStatus, StepUndoPlan
-from derrick_engine.config import PermissionRule
+from derrick_engine.checkpoints import Checkpoint, CheckpointStatus, StepUndoPlan
+from derrick_engine.checkpoints.records import KEPT_PER_WORKSPACE
+from derrick_engine.config import Config, PermissionRule
 from derrick_engine.contracts import (
     Permission,
     PermissionDecision,
     PlanStatus,
     StepStatus,
     StepUndone,
+    TaskOrigin,
 )
 from derrick_engine.execution import UndoError
+from derrick_engine.host import open_engine
 from derrick_engine.runs import Decision, PlanRunner, RunError, UndoChoice
-from derrick_engine.sandbox import Sandbox
+from derrick_engine.sandbox import Sandbox, Workspace
 
 from tests.integration.test_carrying_out import (
     OPENAI,
@@ -79,6 +82,30 @@ async def _only_plan(w: World) -> tuple[str, str]:
     (plan,) = await w.plans.for_workspace(w.workspace.resolve())
     runs = await w.steps.steps(plan.id)
     return plan.id, runs[-1].step_id
+
+
+async def chat_changes(w: World, count: int) -> None:
+    """A busy chat in the same project, each change with a checkpoint of its own."""
+    workspace = Workspace(w.workspace)
+    for number in range(count):
+        checkpoint = Checkpoint(
+            operation_id=f"chat-{number}",
+            task_id="chat",
+            session_id="chat",
+            workspace=workspace.root,
+            tool="write_file",
+            subject="chat.txt",
+            whole=False,
+        )
+        async with w.checkpoints.lock(workspace):
+            await w.checkpoints.begin(checkpoint, workspace, ["chat.txt"])
+            (w.workspace / "chat.txt").write_text(str(number))
+            await w.checkpoints.finish(checkpoint, workspace)
+
+
+async def statuses(w: World, session_id: str | None) -> set[CheckpointStatus]:
+    assert session_id is not None
+    return {c.status for c in await w.checkpoints._records.for_session(session_id)}
 
 
 def app(w: World) -> str:
@@ -491,3 +518,59 @@ async def test_what_was_undone_is_never_offered_again(tmp_path: Path, sandbox: S
         # Its checkpoint is marked undone, so undoing in a chat can't put it back again.
         assert await w.undo.preview(w.workspace) is None
         assert app(w) == "print('mine')\n"
+
+
+async def test_a_busy_chat_cant_make_a_step_impossible_to_undo(
+    tmp_path: Path, sandbox: Sandbox
+) -> None:
+    async with world(OPENAI, tmp_path, sandbox) as w:
+        plan = await w.approved()
+        before = await run_writing(w, plan, "print('one')\n", "print('two')\n")
+        await chat_changes(w, KEPT_PER_WORKSPACE + 10)
+
+        assert await statuses(w, before.session_id) == {CheckpointStatus.UNDOABLE}
+        chat = await w.checkpoints._records.for_session("chat")
+        assert sum(c.status is CheckpointStatus.UNDOABLE for c in chat) == KEPT_PER_WORKSPACE
+        outcome = await w.runner.undo_step(plan.id, "greet", only_outside=False, choose=Choose())
+        assert outcome.run.undone is StepUndone.COMPLETELY
+        assert app(w) == ORIGINAL
+
+
+async def test_once_a_plan_ends_its_checkpoints_expire_as_usual(
+    tmp_path: Path, sandbox: Sandbox
+) -> None:
+    async with world(OPENAI, tmp_path, sandbox) as w:
+        plan = await w.approved()
+        before = await run_writing(w, plan, "print('one')\n")
+        await chat_changes(w, KEPT_PER_WORKSPACE)
+        assert await statuses(w, before.session_id) == {CheckpointStatus.UNDOABLE}
+        await w.runner.stop(plan.id)
+        await chat_changes(w, 1)
+        assert await statuses(w, before.session_id) == {CheckpointStatus.EXPIRED}
+
+
+async def test_undoing_only_outside_is_recorded(tmp_path: Path, sandbox: Sandbox) -> None:
+    async with world(OPENAI, tmp_path, sandbox) as w:
+        plan = await w.approved()
+        w.answer(
+            write(w, "print('step')\n"),
+            w.call("run_command", command="echo changed > notes.md"),
+            w.finish(),
+            OPENAI.text("Done."),
+        )
+        await w.step(plan)
+        outcome = await w.runner.undo_step(plan.id, "greet", only_outside=True, choose=Choose())
+        assert (outcome.run.outside_undone, outcome.run.undone) == (StepUndone.COMPLETELY, None)
+
+        await w.runner.decide(plan.id, "greet", Decision.NOT_DONE)
+        await w.runner.decide(plan.id, "greet", Decision.RETRY)
+        w.answer(w.finish(), OPENAI.text("Done."))
+        again = await w.step(plan)
+        assert again.outside_undone is None  # it was about the attempt before
+
+
+async def test_the_engine_keeps_plan_steps_checkpoints(private_home: Path) -> None:
+    async with open_engine(Config(), TaskOrigin.CLI) as engine:
+        keep = engine.runs._checkpoints._keep
+        assert keep is not None
+        assert await keep() == set()  # asked of the plans, none of which is in progress

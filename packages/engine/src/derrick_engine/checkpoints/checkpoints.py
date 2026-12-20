@@ -8,7 +8,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import AsyncIterator, Collection, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import BinaryIO
@@ -49,6 +49,9 @@ class _Snapshot(Contract):
 
 _KNOWN: TypeAdapter[Known] = TypeAdapter(Known)
 
+type Keep = Callable[[], Awaitable[Collection[str] | None]]
+"""The sessions whose checkpoints must not expire yet, or None if that can't be told now."""
+
 
 class Checkpoints:
     """Before an operation, call `begin`. Afterwards, call `finish`. Hold `lock` throughout.
@@ -64,9 +67,15 @@ class Checkpoints:
         directory: Path | None = None,
         *,
         share_sensitive: bool = False,
+        keep: Keep | None = None,
     ) -> None:
-        """`share_sensitive` must match the sandbox's, or secrets could be copied needlessly."""
+        """`share_sensitive` must match the sandbox's, or secrets could be copied needlessly.
+
+        `keep` names sessions whose checkpoints are kept beyond the usual number, such as the
+        steps of a plan still being carried out, which may yet be undone as a whole.
+        """
         self._hide_sensitive = not share_sensitive
+        self._keep = keep
         self._records = Records(database)
         self._limits = limits
         self._directory = directory or data_dir() / "checkpoints"
@@ -321,7 +330,22 @@ class Checkpoints:
     # Removing old ones.
 
     async def _expire(self, workspace: Path) -> None:
-        old = (await self._records.undoable(workspace))[KEPT_PER_WORKSPACE:]
+        """Forget all but the newest that can be undone, except those that must be kept."""
+        kept: Collection[str] = ()
+        if self._keep is not None:
+            try:
+                found = await self._keep()
+            except Exception:  # keeping too much is safe; losing one isn't
+                logger.warning("checkpoints weren't expired: those to keep couldn't be found")
+                return
+            if found is None:
+                return
+            kept = found
+        old = [
+            checkpoint
+            for checkpoint in await self._records.undoable(workspace)
+            if checkpoint.session_id not in kept
+        ][KEPT_PER_WORKSPACE:]
         await self._records.expire(old)
         for checkpoint in old:
             self._snapshot_path(checkpoint).unlink(missing_ok=True)

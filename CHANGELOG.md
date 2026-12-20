@@ -24,6 +24,10 @@ same version.
 
 - While a plan is being carried out, `/undo` in a chat won't undo a change one of its steps made,
   and says to undo the step from `derrick plans run` instead.
+- A step that depends on a skipped step is never carried out: `derrick plans run` offers only to
+  skip it too, or stop.
+- While a plan is being carried out, what its steps changed stays saved for undoing, however many
+  changes are made in chats meanwhile.
 
 ### Fixed
 

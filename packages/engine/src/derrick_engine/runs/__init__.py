@@ -11,7 +11,9 @@ from derrick_engine.runs.runner import (
     StepUndo,
     UndoChoice,
     Watch,
+    keep_plan_steps,
     plan_guard,
+    unmet_reason,
 )
 
 __all__ = [
@@ -25,5 +27,7 @@ __all__ = [
     "StepUndo",
     "UndoChoice",
     "Watch",
+    "keep_plan_steps",
     "plan_guard",
+    "unmet_reason",
 ]

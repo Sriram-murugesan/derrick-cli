@@ -31,7 +31,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
-from derrick_engine.checkpoints import Checkpoints, StepUndoPlan, UndoError, UndoResult
+from derrick_engine.checkpoints import Checkpoints, Keep, StepUndoPlan, UndoError, UndoResult
 from derrick_engine.contracts import (
     MAX_PATHS_KEPT,
     MAX_STEP_FAILURES,
@@ -165,6 +165,10 @@ class Progress:
         """The step waiting for the user to decide something, if any."""
         return next((run for run in self.steps if _needs_decision(run)), None)
 
+    def unmet(self, run: StepRun) -> tuple[StepRun, ...]:
+        """The steps it depends on that aren't done, so that it can't be carried out."""
+        return _unmet(self.plan, self.steps, run)
+
 
 @dataclass
 class _Attempt:
@@ -225,6 +229,9 @@ class PlanRunner:
             plan = progress.plan
             run = _next(progress.steps)
             step = _step(plan, run.step_id)
+            unmet = _unmet(plan, progress.steps, run)
+            if unmet:
+                raise RunError(unmet_reason(run, unmet))
             now = self._clock()
             ready = (
                 run if run.status is StepStatus.READY else run.with_status(StepStatus.READY, now)
@@ -238,6 +245,7 @@ class PlanRunner:
                 out_of_scope=(),
                 note=None,
                 undone=None,
+                outside_undone=None,
                 left=(),
             )
             try:
@@ -372,6 +380,7 @@ class PlanRunner:
                 now,
                 out_of_scope=remaining,
                 note=note,
+                outside_undone=undone,
                 left=tuple(left)[:MAX_PATHS_KEPT],
             )
         else:
@@ -677,6 +686,20 @@ def plan_guard(steps: StepStore) -> Callable[[str], Awaitable[str | None]]:
     return guard
 
 
+def keep_plan_steps(steps: StepStore) -> Keep:
+    """For checkpoints: what the steps of a plan still being carried out changed is kept, beyond
+    the usual number, so that a busy chat can't make a step impossible to undo. Once the plan
+    ends, they expire as usual."""
+
+    async def keep() -> set[str] | None:
+        try:
+            return await steps.sessions_in_progress()
+        except PlanError:
+            return None  # so nothing expires until it can be told
+
+    return keep
+
+
 def _needs_decision(run: StepRun) -> bool:
     return bool(run.out_of_scope) or run.status in _DECIDING
 
@@ -801,6 +824,36 @@ def _prompt(plan: Plan, runs: list[StepRun], step: PlanStepDraft) -> str:
         ]
     lines += ["", "When it is finished, or you can't go on, call finish_step."]
     return "\n".join(lines)
+
+
+def _unmet(plan: Plan, runs: Sequence[StepRun], run: StepRun) -> tuple[StepRun, ...]:
+    """The steps `run` depends on that aren't done. A step whose dependency was skipped mustn't
+    run, because what it builds on isn't there."""
+    needs = set(_step(plan, run.step_id).depends_on)
+    return tuple(r for r in runs if r.step_id in needs and r.status is not StepStatus.DONE)
+
+
+def unmet_reason(run: StepRun, unmet: Sequence[StepRun]) -> str:
+    """Why a step can't be carried out, and what can be done instead. Safe to show."""
+    skipped = [r.step_id for r in unmet if r.status is StepStatus.SKIPPED]
+    others = [r.step_id for r in unmet if r.status is not StepStatus.SKIPPED]
+    reasons = []
+    if skipped:
+        reasons.append(f"{_steps_named(skipped)}, which {_was(skipped)} skipped")
+    if others:
+        reasons.append(f"{_steps_named(others)}, which {_was(others, 'is', 'are')}n't done")
+    return (
+        f"step {run.step_id} depends on " + " and on ".join(reasons) + ". Skip it too, or stop "
+        "carrying out the plan"
+    )
+
+
+def _steps_named(names: Sequence[str]) -> str:
+    return ("step " if len(names) == 1 else "steps ") + ", ".join(names)
+
+
+def _was(names: Sequence[str], one: str = "was", many: str = "were") -> str:
+    return one if len(names) == 1 else many
 
 
 def _step(plan: Plan, step_id: str) -> PlanStepDraft:

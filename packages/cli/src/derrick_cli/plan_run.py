@@ -29,7 +29,15 @@ from derrick_engine.contracts import (
     ToolExecutionFinished,
 )
 from derrick_engine.host import Engine, StepUndoPlan
-from derrick_engine.runs import Decision, Progress, RunError, StepUndo, UndoChoice, Watch
+from derrick_engine.runs import (
+    Decision,
+    Progress,
+    RunError,
+    StepUndo,
+    UndoChoice,
+    Watch,
+    unmet_reason,
+)
 from derrick_engine.runtime import CommandError
 from rich.console import Group, RenderableType
 from rich.panel import Panel
@@ -97,8 +105,23 @@ async def _start_step(
     """Ask before carrying out the next step, unless `agreed` already. Returns whether to go on."""
     plan = progress.plan
     step = _step(plan, run.step_id)
+    unmet = progress.unmet(run)
     answer = "y"
-    if not agreed:
+    if unmet:
+        # What it builds on isn't there, so it can't be carried out: only skipped, or the plan
+        # stopped.
+        terminal.say()
+        terminal.show(_step_heading(step, attempts=run.attempts))
+        terminal.say(safe(unmet_reason(run, unmet)) + ".", "yellow")
+        answer = await _ask(
+            "What now?",
+            [
+                ("k", "Skip it"),
+                (_LATER, "Not now: leave the plan as it is"),
+                (_STOP, "Stop carrying out the plan"),
+            ],
+        )
+    elif not agreed:
         terminal.say()
         terminal.show(_step_heading(step, attempts=run.attempts))
         answer = await _ask(
@@ -383,6 +406,10 @@ def show_step(step: PlanStepDraft, run: StepRun) -> RenderableType:
         status.append("  (partly undone)", "bold yellow")
     elif run.undone is StepUndone.COMPLETELY:
         status.append("  (undone)", "dim")
+    elif run.outside_undone is StepUndone.PARTLY:
+        status.append("  (other files partly undone)", "bold yellow")
+    elif run.outside_undone is StepUndone.COMPLETELY:
+        status.append("  (other files undone)", "dim")
     status.append(
         f"   Attempts: {run.attempts}, counted as failed: {run.failures}",
         "dim",

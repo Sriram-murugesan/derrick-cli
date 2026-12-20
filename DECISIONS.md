@@ -367,6 +367,23 @@ change one of its steps made, since undoing it alone would leave the step's reco
 skipping it would undo something older underneath. Undo is reached from `runs` through an
 interface, so `runs` still can't restore files by itself.
 
+## 069: Dependencies are enforced, a plan step's checkpoints are kept, and plans don't fail
+A step runs only once every step it depends on is done. Steps already run in dependency order, so
+the only way one could run without what it builds on is if that was skipped: then it is refused,
+and the user can skip it too or stop, never carry it out. Nothing is marked for the user, so they
+see each skipped dependency in turn and decide.
+
+The checkpoints of a plan's steps don't count towards the 50 kept per workspace while the plan is
+in progress, so a chat in the same project can't make a step impossible to undo. They are found
+through the plan's attempts, which `checkpoints` asks about through a function rather than
+importing plans. If that can't be answered, nothing expires, since keeping too much is safe and
+losing a checkpoint isn't. Once the plan ends, its steps' checkpoints expire as usual.
+
+Undoing only the files a step doesn't name is recorded in the step's own field, so it isn't
+mistaken for undoing the whole step. `failed` is no longer a plan status: nothing ever set it,
+because a step that fails waits for the user. A stored plan with that status would be reported as
+damaged and left out, like any other unreadable plan, and kept.
+
 ## Open questions
 
 - **Ollama's `truncate` and `shift` options** should make prompts that are too long fail instead

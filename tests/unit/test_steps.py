@@ -36,7 +36,7 @@ from derrick_engine.instructions import load_system_message
 from derrick_engine.memory import MemoryStore
 from derrick_engine.permissions import PermissionManager
 from derrick_engine.plans import PlanError, PlanStore, StepStore
-from derrick_engine.runs import Decision, Progress, RunError, plan_guard
+from derrick_engine.runs import Decision, Progress, RunError, keep_plan_steps, plan_guard
 from derrick_engine.runs.runner import _Attempt, _decide, _judge, _prompt
 from derrick_engine.runtime import AgentRuntime, CommandError
 from derrick_engine.sandbox import Entry, Sandbox, Workspace
@@ -342,7 +342,7 @@ class TestStepStore:
         store = StepStore(database, Clock())
         _, (run,) = await store.start(plan.id)
         with pytest.raises(PlanError, match="completed or stopped"):
-            await store.finish(plan.id, PlanStatus.FAILED)
+            await store.finish(plan.id, PlanStatus.REJECTED)
         stopped = run.with_status(StepStatus.CANCELLED, NOW)
         ended = await store.finish(plan.id, PlanStatus.CANCELLED, [stopped])
         assert ended.status is PlanStatus.CANCELLED
@@ -597,6 +597,15 @@ class TestAttempts:
         assert found[0].id == run.plan_id
         assert await store.attempt_in("unknown") is None
 
+    async def test_sessions_of_plans_in_progress(self, database: Database, workspace: Path) -> None:
+        store, run = await self.running(database, workspace)
+        assert await store.sessions_in_progress() == set()
+        first = await store.begin_attempt(run, self.started(run, "one"))
+        assert await store.sessions_in_progress() == {"one"}
+        stopped = first.with_status(StepStatus.CANCELLED, NOW)
+        await store.finish(run.plan_id, PlanStatus.CANCELLED, [stopped])
+        assert await store.sessions_in_progress() == set()  # once it ends, nothing is kept
+
     async def test_an_attempt_and_its_step_are_saved_together(
         self, database: Database, workspace: Path
     ) -> None:
@@ -643,6 +652,29 @@ class TestUndoGuard:
             )
         refused = await plan_guard(store)("sess")
         assert refused is not None and "can't be told" in refused
+
+
+class TestKeeping:
+    async def test_a_plan_steps_sessions_are_kept_while_it_is_in_progress(
+        self, database: Database, workspace: Path
+    ) -> None:
+        plan = await approved(database, workspace)
+        store = StepStore(database, Clock())
+        _, (run,) = await store.start(plan.id)
+        ready = run.with_status(StepStatus.READY, NOW)
+        await store.change(run, ready)
+        await store.begin_attempt(
+            ready, ready.with_status(StepStatus.RUNNING, NOW, session_id="sess", attempts=1)
+        )
+        assert await keep_plan_steps(store)() == {"sess"}
+
+    async def test_if_it_cant_be_told_nothing_may_expire(
+        self, database: Database, workspace: Path
+    ) -> None:
+        store = StepStore(database, Clock())
+        async with database.engine.begin() as connection:
+            await connection.execute(text("DROP TABLE plan_attempts"))
+        assert await keep_plan_steps(store)() is None
 
 
 class TestCombining:

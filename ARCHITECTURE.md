@@ -148,7 +148,13 @@ in. `derrick plans run ID` does it from a terminal, asking before each step and 
    changed that the step doesn't name, which only a command can do, are kept and listed, and
    nothing else happens until the user keeps or undoes them.
 6. The user decides: the step is done, isn't done, retry, skip, or stop. Stopping undoes nothing.
-   When every step is done or skipped, the plan is `completed`.
+   When every step is done or skipped, the plan is `completed`. A plan never ends by itself: only
+   the user ends one early, and it is then `cancelled`.
+
+Steps run in the plan's checked order, so every step a step depends on has finished before it. A
+step runs only if all of those are `done`. If one was skipped, what it builds on isn't there, so
+the step is refused and the user can only skip it too or stop; skipping it refuses the steps that
+depend on it in turn.
 
 A step can fail `MAX_STEP_FAILURES` (3) times, then only be skipped or the plan stopped. Only
 attempts where the model had its chance count: it said the step failed, stopped without saying,
@@ -160,6 +166,10 @@ and every change to a step is refused if something else changed it first.
 
 Every attempt at a step is recorded with its session (`plan_attempts`), in the same transaction
 that starts it, so that everything the step changed can be found again from the checkpoints.
+While the plan is in progress, those checkpoints don't count towards the number kept, so a busy
+chat can't make a step impossible to undo. `checkpoints` asks through a `keep` function that the
+host builds from `runs`, so it still doesn't import plans; if that can't be answered, nothing
+expires. Once the plan ends, they expire as usual.
 
 ### Undoing a step
 
@@ -183,7 +193,8 @@ reaches it through its own `Restorer` interface, so it still doesn't import `exe
 5. The audit log records the plan, step, attempt sessions, files, what had changed since, what was
    interrupted, and the user's choice, before any file changes. What was put back is marked in its
    checkpoints, so it is never undone twice.
-6. The step records whether it was undone `completely` or `partly`, and which files were left. A
+6. The step records whether it was undone `completely` or `partly`, and which files were left:
+   in `undone` for the whole step, or `outside_undone` for only the files it doesn't name. A
    step being checked becomes `blocked`; a failed or blocked one stays as it was. Its failures
    don't change: the user can retry or skip it.
 
@@ -321,7 +332,8 @@ copied, a command there couldn't be undone, so needs `filesystem.irreversible`.
 **Storage.** Which files, whether they existed, and what became of them are in the database, with the ID
 of the operation's audit log entry. Their contents are in `~/.local/share/derrick/checkpoints`, named by
 hash, and only the user can read them. They aren't in the database, because they can be large and
-because the audit log shouldn't hold them. The newest 50 checkpoints of each workspace are kept.
+because the audit log shouldn't hold them. The newest 50 checkpoints of each workspace are kept, besides those of plan steps that may still be
+undone.
 Contents no longer needed are removed after a day.
 
 **Undoing** is done by `execution`, when an interface asks. It isn't a tool, so a model can't. It:

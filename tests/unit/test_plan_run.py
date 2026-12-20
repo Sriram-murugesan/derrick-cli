@@ -111,6 +111,13 @@ class TestShowingAStep:
             )
         )
         assert "(undone)" in whole and "partly" not in whole
+        outside = render(
+            show_step(
+                hostile_plan().draft.steps[0],
+                run(status=StepStatus.VERIFYING, outside_undone=StepUndone.PARTLY),
+            )
+        )
+        assert "(other files partly undone)" in outside
 
     def test_the_progress_table_is_cleaned(self) -> None:
         plan = hostile_plan()
@@ -281,6 +288,11 @@ class FakeRuns:
 
     async def decide(self, plan_id: str, step_id: str, decision: Decision) -> Progress:
         self.did.append(f"decide {step_id} {decision.value}")
+        if decision is Decision.SKIP:
+            self.steps = [
+                s.model_copy(update={"status": StepStatus.SKIPPED}) if s.step_id == step_id else s
+                for s in self.steps
+            ]
         if decision is Decision.CONFIRM:
             self.steps = [
                 s.model_copy(update={"status": StepStatus.DONE}) if s.step_id == step_id else s
@@ -326,6 +338,20 @@ class TestTheLoop:
         assert runs.did == ["start", "run_step", "decide s1 confirm"]
         assert [q for q, _ in asked.questions] == ["Carry it out?", "What now?", "Carry it out?"]
         assert "To carry on: derrick plans run" in shown(terminal)
+
+    async def test_a_step_whose_dependency_was_skipped_cant_be_carried_out(
+        self, terminal: Terminal, asked: Asked
+    ) -> None:
+        skipped = run(status=StepStatus.SKIPPED)
+        runs = FakeRuns(hostile_plan(), [skipped, run(step_id="s2", position=1)])
+        asked.answers = ["l"]
+        await run_plan(engine_with(runs), terminal, runs.plan, MODEL)
+        assert runs.did == ["start"]
+        assert asked.questions == [("What now?", ["k", "l", "s"])]  # never "Yes"
+        assert "step s2 depends on step s1, which was skipped. Skip it too" in shown(terminal)
+        asked.answers = ["k"]
+        await run_plan(engine_with(runs), terminal, runs.plan, MODEL)
+        assert runs.did == ["start", "start", "decide s2 skip"]
 
     async def test_stopping_is_asked_twice(self, terminal: Terminal, asked: Asked) -> None:
         runs = FakeRuns(hostile_plan(), [run(), run(step_id="s2", position=1)])
