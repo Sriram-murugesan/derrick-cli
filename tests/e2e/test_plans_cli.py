@@ -5,6 +5,7 @@ on a plan must never let Derrick do anything it couldn't before.
 """
 
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -20,6 +21,8 @@ from tests.integration.fake_server import FakeServer
 
 INTERRUPTED = 130
 SECRET = "sk-or-v1-" + "0123456789abcdef" * 4
+# Terminal control sequences: colours, and links. GitHub Actions makes the help colourful.
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\].*?(?:\x07|\x1b\\)")
 
 
 def step(id: str = "s1", **fields: Any) -> dict[str, Any]:
@@ -473,6 +476,7 @@ class TestCommands:
     def test_old_and_new_commands_are_listed(self) -> None:
         result = derrick_in(Path.cwd(), "--help")
         assert result.returncode == 0
+        plain = ANSI.sub("", result.stdout)
         for command in (
             "chat",
             "run",
@@ -490,7 +494,7 @@ class TestCommands:
             "approve",
             "reject",
         ):
-            assert f" {command} " in result.stdout, command
+            assert f" {command} " in plain, command
 
 
 @pytest.mark.usefixtures("settings")
