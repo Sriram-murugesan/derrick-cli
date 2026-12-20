@@ -7,6 +7,11 @@ same version.
 
 ## Unreleased
 
+## 1.0.0rc2 - 2026-12-20
+
+The second release candidate. It adds plans: Derrick proposes a plan for a change, you approve it,
+and Derrick carries it out a step at a time while you decide after each step.
+
 ### Added
 
 - Plans: `derrick plan "…"` looks at a project, asks the model for a plan, checks it, rates its
@@ -19,21 +24,32 @@ same version.
   step found it, leaves alone files that changed since unless you say otherwise, and says when it
   only partly undid the step. `derrick plans show` shows how it is going. The database is upgraded
   to version 5, after a backup.
+- A step that depends on a skipped step is never carried out: `derrick plans run` offers only to
+  skip it too, or stop. While a plan is being carried out, what its steps changed stays saved for
+  undoing, however many changes are made in chats meanwhile.
 
 ### Changed
 
 - While a plan is being carried out, `/undo` in a chat won't undo a change one of its steps made,
   and says to undo the step from `derrick plans run` instead.
-- A step that depends on a skipped step is never carried out: `derrick plans run` offers only to
-  skip it too, or stop.
-- While a plan is being carried out, what its steps changed stays saved for undoing, however many
-  changes are made in chats meanwhile.
 
 ### Fixed
 
 - A provider's limit per minute, such as Groq's on its free plan, was taken for credits that are
   used up, so tasks stopped with the wrong advice. Derrick now waits as long as the provider says,
   then carries on. Limits per day are still reported as used up.
+
+### Known limitations
+
+- Plans haven't yet been tried with a real model: they have been tested only against a simulated
+  provider. Please report how they work with yours.
+- Steps are carried out one at a time, never in parallel, by one model.
+- Whether a step is done is your decision. Derrick shows what the step changed and what the model
+  says, but doesn't run the step's checks itself.
+- If a new commit is made in the project while a plan is being carried out, the rest of the plan is
+  refused, and a new plan is needed.
+- Undoing covers only the project's files. It can't undo anything a step did outside them, though
+  commands still run without network access.
 
 ## 1.0.0rc1 - 2026-12-12
 
