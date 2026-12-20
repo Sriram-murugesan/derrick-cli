@@ -19,7 +19,7 @@ from derrick_engine.memory import MemoryStore
 from derrick_engine.permissions import PermissionManager
 from derrick_engine.plans import PlanStore, StepStore
 from derrick_engine.providers import ModelRouter, create_router
-from derrick_engine.runs import PlanRunner, plan_guard
+from derrick_engine.runs import PlanRunner, keep_plan_steps, plan_guard
 from derrick_engine.runtime import AgentRuntime
 from derrick_engine.sandbox import Sandbox, remember_secrets
 from derrick_engine.sessions import SessionStore
@@ -108,7 +108,12 @@ async def open_engine(config: Config, origin: TaskOrigin) -> AsyncGenerator[Engi
         steps = StepStore(database)
         tools = create_tools(sandbox, memory, plans, steps)
         audit = AuditLog(database)
-        checkpoints = Checkpoints(database, config.checkpoints, share_sensitive=share_sensitive)
+        checkpoints = Checkpoints(
+            database,
+            config.checkpoints,
+            share_sensitive=share_sensitive,
+            keep=keep_plan_steps(steps),
+        )
         executor = ExecutionManager(
             registry=tools, permissions=permissions, audit=audit, checkpoints=checkpoints
         )

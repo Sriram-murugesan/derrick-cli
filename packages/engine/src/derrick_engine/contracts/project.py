@@ -121,8 +121,9 @@ class PlanStatus(StrEnum):
     EXPIRED = "expired"
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
-    FAILED = "failed"
     CANCELLED = "cancelled"
+    """Stopped by the user. A step that fails waits for the user to decide, so a plan never
+    ends by itself as failed."""
 
     @property
     def is_terminal(self) -> bool:
@@ -134,14 +135,11 @@ PLAN_TRANSITIONS: dict[PlanStatus, frozenset[PlanStatus]] = {
         {PlanStatus.APPROVED, PlanStatus.REJECTED, PlanStatus.SUPERSEDED, PlanStatus.EXPIRED}
     ),
     PlanStatus.APPROVED: frozenset({PlanStatus.IN_PROGRESS, PlanStatus.CANCELLED}),
-    PlanStatus.IN_PROGRESS: frozenset(
-        {PlanStatus.COMPLETED, PlanStatus.FAILED, PlanStatus.CANCELLED}
-    ),
+    PlanStatus.IN_PROGRESS: frozenset({PlanStatus.COMPLETED, PlanStatus.CANCELLED}),
     PlanStatus.REJECTED: frozenset(),
     PlanStatus.SUPERSEDED: frozenset(),
     PlanStatus.EXPIRED: frozenset(),
     PlanStatus.COMPLETED: frozenset(),
-    PlanStatus.FAILED: frozenset(),
     PlanStatus.CANCELLED: frozenset(),
 }
 
@@ -322,7 +320,8 @@ class StepRun(Contract):
     """Of the latest attempt. Each attempt has a session of its own."""
     report: StepReport | None = None
     changed: tuple[NonEmptyStr, ...] = Field(default=(), max_length=MAX_PATHS_KEPT)
-    """Files the latest attempt changed, as far as is known."""
+    """Files any attempt at it changed, as far as is known: each attempt adds to them, so that
+    undoing the step can find everything it changed."""
     more_changed: int = Field(default=0, ge=0)
     """Changed files beyond those listed."""
     out_of_scope: tuple[NonEmptyStr, ...] = Field(default=(), max_length=MAX_PATHS_KEPT)
@@ -333,9 +332,12 @@ class StepRun(Contract):
     note: ShortText | None = None
     """Why it is blocked or failed."""
     undone: StepUndone | None = None
-    """Whether the user undid what it changed, since its latest attempt."""
+    """Whether the user undid everything it changed, since its latest attempt."""
+    outside_undone: StepUndone | None = None
+    """Whether the user undid what it changed in files it doesn't name, since its latest
+    attempt, keeping the rest."""
     left: tuple[NonEmptyStr, ...] = Field(default=(), max_length=MAX_PATHS_KEPT)
-    """Files an undo left as they are."""
+    """Files the latest undo left as they are."""
     updated_at: AwareDatetime = Field(default_factory=utc_now)
 
     @property

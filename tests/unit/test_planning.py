@@ -173,12 +173,11 @@ class TestPlanStatus:
         assert {s: set(n) for s, n in PLAN_TRANSITIONS.items()} == {
             p.DRAFT: {p.APPROVED, p.REJECTED, p.SUPERSEDED, p.EXPIRED},
             p.APPROVED: {p.IN_PROGRESS, p.CANCELLED},
-            p.IN_PROGRESS: {p.COMPLETED, p.FAILED, p.CANCELLED},
+            p.IN_PROGRESS: {p.COMPLETED, p.CANCELLED},
             p.REJECTED: set(),
             p.SUPERSEDED: set(),
             p.EXPIRED: set(),
             p.COMPLETED: set(),
-            p.FAILED: set(),
             p.CANCELLED: set(),
         }
 
@@ -189,7 +188,6 @@ class TestPlanStatus:
             PlanStatus.SUPERSEDED,
             PlanStatus.EXPIRED,
             PlanStatus.COMPLETED,
-            PlanStatus.FAILED,
             PlanStatus.CANCELLED,
         }
 

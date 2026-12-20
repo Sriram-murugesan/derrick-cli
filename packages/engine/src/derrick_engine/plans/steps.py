@@ -142,6 +142,22 @@ class StepStore:
         except ValidationError:
             raise PlanError("an attempt at this step is damaged") from None
 
+    async def sessions_in_progress(self) -> set[str]:
+        """The session of every attempt at a step of a plan still being carried out.
+
+        What they changed may still be undone with their step, so must be kept until it ends.
+        """
+        query = (
+            select(_attempts.c.session_id)
+            .join(plans_table, plans_table.c.id == _attempts.c.plan_id)
+            .where(plans_table.c.status == PlanStatus.IN_PROGRESS.value)
+        )
+        try:
+            async with self._engine.connect() as connection:
+                return set((await connection.execute(query)).scalars().all())
+        except SQLAlchemyError as exc:
+            raise PlanError(f"the attempts can't be read: {type(exc).__name__}") from None
+
     async def attempt_in(self, session_id: str) -> tuple[Plan, StepAttempt] | None:
         """The plan and attempt that ran in a session, if one did."""
         query = select(_attempts).where(_attempts.c.session_id == session_id)

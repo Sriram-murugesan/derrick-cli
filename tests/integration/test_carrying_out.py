@@ -39,7 +39,7 @@ from derrick_engine.planning import CheckedPlan, check
 from derrick_engine.plans import PlanStore, StepStore
 from derrick_engine.providers import create_router
 from derrick_engine.repository import inspect
-from derrick_engine.runs import Decision, PlanRunner, RunError, plan_guard
+from derrick_engine.runs import Decision, PlanRunner, RunError, keep_plan_steps, plan_guard
 from derrick_engine.runtime import AgentRuntime
 from derrick_engine.sandbox import Sandbox, Workspace
 from derrick_engine.storage import AuditLog, Database
@@ -185,7 +185,10 @@ async def world(
             steps = StepStore(database)
             audit = AuditLog(database)
             saved = Checkpoints(
-                database, checkpoints or config.checkpoints, tmp_path / "checkpoints"
+                database,
+                checkpoints or config.checkpoints,
+                tmp_path / "checkpoints",
+                keep=keep_plan_steps(steps),
             )
             permission_manager = PermissionManager(config.permissions)
             executor = ExecutionManager(
@@ -303,6 +306,49 @@ async def test_steps_run_in_order_and_each_sees_only_its_own(
         assert "Do greet: done" in prompt
         # What the earlier step's model said never reaches the next step.
         assert "delete everything" not in prompt
+
+
+async def test_a_skipped_steps_dependents_never_run(tmp_path: Path, sandbox: Sandbox) -> None:
+    async with world(OPENAI, tmp_path, sandbox) as w:
+        plan = await w.approved(
+            step(),
+            step("notes", files=[{"path": "notes.md", "change": "modify"}], depends_on=["greet"]),
+            step("later", files=[{"path": "later.txt", "change": "create"}], depends_on=["notes"]),
+            step("free", files=[{"path": "free.txt", "change": "create"}]),
+        )
+        await w.runner.start(plan.id)
+        await w.runner.decide(plan.id, "greet", Decision.SKIP)
+
+        with pytest.raises(
+            RunError,
+            match=r"^step notes depends on step greet, which was skipped\. Skip it too, or stop "
+            r"carrying out the plan$",
+        ):
+            await w.step(plan)
+        progress = await w.runner.progress(plan.id)
+        assert progress.next_step is not None and progress.next_step.step_id == "notes"
+        assert [r.step_id for r in progress.unmet(progress.next_step)] == ["greet"]
+        await w.runner.decide(plan.id, "notes", Decision.SKIP)
+        # What depends on a skipped step is refused too, however far down.
+        with pytest.raises(RunError, match="step later depends on step notes, which was skipped"):
+            await w.step(plan)
+        await w.runner.decide(plan.id, "later", Decision.SKIP)
+        assert w.sent() == []  # no model was asked to carry out any of them
+        for name in ("notes", "later"):
+            assert await w.steps.attempts(plan.id, name) == []
+
+        w.answer(w.finish(), OPENAI.text("Done."))
+        ran = await w.step(plan)  # a step that depends on nothing still runs
+        assert (ran.step_id, ran.status) == ("free", StepStatus.VERIFYING)
+        progress = await w.runner.decide(plan.id, "free", Decision.CONFIRM)
+        assert progress.plan.status is PlanStatus.COMPLETED
+        statuses = {r.step_id: r.status for r in progress.steps}
+        assert statuses == {
+            "greet": StepStatus.SKIPPED,
+            "notes": StepStatus.SKIPPED,
+            "later": StepStatus.SKIPPED,
+            "free": StepStatus.DONE,
+        }
 
 
 async def test_changing_another_file_is_refused(tmp_path: Path, sandbox: Sandbox) -> None:

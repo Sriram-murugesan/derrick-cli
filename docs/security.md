@@ -121,6 +121,10 @@ changes. If any are left, the step says it was only partly undone. If some of wh
 changed is no longer saved, nothing is undone. While a plan is being carried out, `/undo` in a
 chat won't undo a change one of its steps made: undo the step from `derrick plans run` instead.
 
+A step that depends on one you skipped is never carried out: you can skip it too, or stop. While a
+plan is being carried out, what its steps changed stays saved, however much you change in a chat
+meanwhile.
+
 ## Undo
 
 Before each change, and before each command, Derrick saves the files that could change. In a chat,

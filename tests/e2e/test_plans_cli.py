@@ -594,3 +594,28 @@ class TestCarryingOut:
         program.type("l")
         assert program.exit_code() == 0
         assert (project / "app.py").read_text() == "print('hi')\n"
+
+    def test_a_step_depending_on_a_skipped_one_is_never_carried_out(
+        self, server: FakeServer, project: Path, private_home: Path, derrick: Start
+    ) -> None:
+        plan_id = plan(server, project, draft(steps=[step(), step("s2", depends_on=["s1"])]))
+        assert derrick_in(project, "approve", plan_id, "--yes").returncode == 0
+        server.reply(
+            CHAT,
+            calls("finish_step", outcome="failed", summary="I couldn't."),
+            says("I couldn't."),
+        )
+        program = derrick("plans", "run", plan_id)
+        program.expect("Start carrying out the plan with this step?")
+        program.type("y")
+        program.expect("What now?")
+        program.type("k")
+        program.expect("step s2 depends on step s1, which was skipped. Skip it too")
+        program.expect("What now?")
+        asked = len(server.requests(CHAT))
+        program.type("k")
+        program.expect("Skipped step s2.")
+        program.expect("Every step is done or skipped, so the plan is completed.")
+        assert program.exit_code() == 0
+        assert len(server.requests(CHAT)) == asked  # no model was asked to carry it out
+        assert statuses(private_home) == {plan_id: "completed"}

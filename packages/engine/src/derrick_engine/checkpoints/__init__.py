@@ -1,6 +1,6 @@
 """Saves files before they are changed, so that the user can undo it."""
 
-from derrick_engine.checkpoints.checkpoints import Checkpoints, identify_file
+from derrick_engine.checkpoints.checkpoints import Checkpoints, Keep, identify_file
 from derrick_engine.checkpoints.contents import DamagedError
 from derrick_engine.checkpoints.records import (
     Change,
@@ -28,6 +28,7 @@ __all__ = [
     "Checkpoints",
     "Combined",
     "DamagedError",
+    "Keep",
     "StepUndoPlan",
     "UndoAction",
     "UndoError",
