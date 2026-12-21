@@ -14,6 +14,7 @@ from derrick_engine.contracts import (
     ExecutionStatus,
     ModelCallCompleted,
     ModelCallFailed,
+    ModelCallWaiting,
     ModelRef,
     PermissionRequested,
     ProviderError,
@@ -47,7 +48,7 @@ from derrick_cli.markdown import MarkdownStream
 from derrick_cli.models import UsageError, parse_model
 from derrick_cli.permission import ask_permission, summarize
 from derrick_cli.terminal import Terminal, no_echo
-from derrick_cli.text import clean, warn_if_secret
+from derrick_cli.text import clean, trying_again, waiting, warn_if_secret
 from derrick_cli.undo import undo
 
 COMMANDS = {
@@ -357,7 +358,9 @@ class Chat:
                 self._answer_text.finish()
                 terminal.end_answer()
                 if event.will_retry:
-                    terminal.say("The model's answer was unusable. Trying again…", "yellow")
+                    terminal.say(trying_again(event), "yellow")
+            case ModelCallWaiting():
+                terminal.say(waiting(event), "yellow")
             case ContextShortened():
                 terminal.say("\nThis chat is getting long, so Derrick summarized the start.", "dim")
             case TaskFailed():

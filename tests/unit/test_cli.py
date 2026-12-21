@@ -18,14 +18,17 @@ from derrick_cli.permission import _describe, summarize
 from derrick_cli.plan_view import plans_table, show_plan, summary
 from derrick_cli.start import unsupported
 from derrick_cli.terminal import Terminal
-from derrick_cli.text import clean
+from derrick_cli.text import clean, trying_again, waiting
 from derrick_engine.config import Config
 from derrick_engine.contracts import (
     AgentEvent,
     GitBaseline,
+    ModelCallFailed,
+    ModelCallWaiting,
     ModelRef,
     Plan,
     PlanStatus,
+    ProviderErrorKind,
     TaskCompleted,
     TaskPurpose,
     TaskStarted,
@@ -84,6 +87,55 @@ def test_cli_contains_no_agent_logic() -> None:
 )
 def test_clean(text: str, shown: str) -> None:
     assert clean(text) == shown
+
+
+class TestTryingAgain:
+    @staticmethod
+    def failed(message: str, kind: ProviderErrorKind | None) -> ModelCallFailed:
+        return ModelCallFailed(
+            task_id="t", sequence=0, iteration=1, message=message, will_retry=True, kind=kind
+        )
+
+    @staticmethod
+    def waiting(seconds: float, reason: ProviderErrorKind) -> ModelCallWaiting:
+        return ModelCallWaiting(
+            task_id="t",
+            sequence=0,
+            iteration=1,
+            seconds=seconds,
+            attempt=2,
+            max_attempts=5,
+            reason=reason,
+        )
+
+    def test_the_reason_is_said(self) -> None:
+        event = self.failed("groq: tool call arguments were not valid JSON.", None)
+        assert trying_again(event) == (
+            "The model's answer was unusable: groq: tool call arguments were not valid JSON. "
+            "Trying again…"
+        )
+
+    def test_a_long_reason_is_cut_short(self) -> None:
+        said = trying_again(self.failed("x" * 1000, ProviderErrorKind.INVALID_RESPONSE))
+        assert len(said) < 300
+        assert "x…. Trying again…" in said
+
+    def test_too_much_isnt_called_unusable(self) -> None:
+        said = trying_again(self.failed("groq: too long", ProviderErrorKind.CONTEXT_TOO_LONG))
+        assert said == "That was too much for the model (groq: too long). Trying again with less…"
+
+    @pytest.mark.parametrize(
+        ("seconds", "reason", "said"),
+        [
+            (7.2, ProviderErrorKind.RATE_LIMITED, "Waiting 8s for the provider's rate limit"),
+            (0.01, ProviderErrorKind.RATE_LIMITED, "Waiting 1s for the provider's rate limit"),
+            (3, ProviderErrorKind.UNAVAILABLE, "The provider didn't answer. Waiting 3s to try"),
+        ],
+    )
+    def test_waiting_is_said(self, seconds: float, reason: ProviderErrorKind, said: str) -> None:
+        shown = waiting(self.waiting(seconds, reason))
+        assert shown.startswith(said)
+        assert shown.endswith("(attempt 2/5)…")
 
 
 def test_model_names_can_contain_slashes() -> None:

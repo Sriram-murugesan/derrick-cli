@@ -509,7 +509,28 @@ class TestRun:
         result = self.run(project, "hi")
         assert (result.returncode, result.stdout.strip()) == (0, "Done")
         assert "used up" not in result.stderr
+        assert "Waiting 1s for the provider's rate limit (attempt 2/5)" in result.stderr
         assert len(server.requests(CHAT)) == 2
+
+    def test_an_unusable_answer_is_explained_and_tried_again(
+        self, server: FakeServer, project: Path
+    ) -> None:
+        """Groq says when a model's tool call wasn't valid JSON. The model is told, too."""
+        error = {
+            "message": "Failed to parse tool call arguments as JSON",
+            "code": "tool_use_failed",
+        }
+        server.reply(CHAT, Reply(to_json({"error": error}), status=400), says("Done"))
+        result = self.run(project, "hi")
+        assert (result.returncode, result.stdout.strip()) == (0, "Done")
+        assert (
+            "The model's answer was unusable: fake: Failed to parse tool call arguments as JSON. "
+            "Trying again…"
+        ) in " ".join(result.stderr.split())
+        first, second = (str(request.body) for request in server.requests(CHAT))
+        assert "Derrick note" not in first
+        assert "wasn't a valid tool call" in second
+        assert "Failed to parse" not in second
 
     def test_failure(self, server: FakeServer, project: Path) -> None:
         result = self.run(project, "hi")  # the server has no reply

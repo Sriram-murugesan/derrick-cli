@@ -13,6 +13,7 @@ from derrick_engine.contracts import (
     AgentEvent,
     CancelTask,
     ModelCallFailed,
+    ModelCallWaiting,
     ModelRef,
     PermissionDecision,
     PermissionRequested,
@@ -48,6 +49,7 @@ from derrick_cli.input import choose
 from derrick_cli.permission import MAX_LINES, ask_permission, show_lines, summarize
 from derrick_cli.plan_view import progress_table, safe, short_id, step_style
 from derrick_cli.terminal import ORANGE, Terminal
+from derrick_cli.text import trying_again, waiting
 from derrick_cli.undo import file_lines, one_line
 
 MAX_REPORT_LINES = 20
@@ -178,7 +180,9 @@ def _watcher(terminal: Terminal) -> Watch:
             case ToolExecutionFinished() if event.result.error:
                 terminal.say(event.result.error, "yellow", indent=2)
             case ModelCallFailed() if event.will_retry:
-                terminal.say("The model's answer was unusable. Trying again…", "yellow")
+                terminal.say(trying_again(event), "yellow")
+            case ModelCallWaiting():
+                terminal.say(waiting(event), "yellow")
             case TaskCompleted() if event.text.strip():
                 terminal.say(event.text, "dim")
             case TaskFailed():

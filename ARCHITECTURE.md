@@ -205,7 +205,7 @@ to use `derrick plans run`. Skipping it would undo something older underneath it
 
 | What happens | Result |
 |---|---|
-| The model's output is empty or unusable | Tried again, up to twice in a row |
+| The model's output is empty or unusable | Tried again, up to twice in a row, telling the model what was wrong |
 | A tool fails or is denied | The model is told, and carries on |
 | Tool calls were cut off by the output limit | Not run. The model is told to take smaller steps |
 | The last allowed model call asks for tools | Not run, because the model would never see the results |
@@ -381,7 +381,8 @@ The router:
 1. finds the provider;
 2. checks that the model supports tools or structured output, if the request needs them, so
    that unsupported requests are never sent;
-3. streams the response, retrying temporary failures until the first item arrives.
+3. streams the response, retrying temporary failures until the first item arrives. Each wait is
+   logged, and the runtime sends `ModelCallWaiting` so the interface can say why nothing happens.
 
 | Provider | API | Where capabilities come from |
 |---|---|---|

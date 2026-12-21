@@ -25,9 +25,12 @@ from derrick_engine.checkpoints import (
 )
 from derrick_engine.contracts import (
     MAX_STEP_FAILURES,
+    ModelCallFailed,
+    ModelCallWaiting,
     ModelRef,
     Plan,
     PlanStatus,
+    ProviderErrorKind,
     StepOutcome,
     StepReport,
     StepRun,
@@ -420,3 +423,23 @@ class TestStarting:
             "Start carrying out the plan with this step?",
             "What now?",
         ]
+
+
+class TestWatching:
+    def test_why_an_answer_was_unusable_is_said(self, terminal: Terminal) -> None:
+        watch = plan_run._watcher(terminal)
+        message = f"groq: arguments weren't JSON {HOSTILE}"
+        watch(
+            ModelCallFailed(task_id="t", sequence=0, iteration=1, message=message, will_retry=True)
+        )
+        said = " ".join(shown(terminal).split())
+        assert "The model's answer was unusable: groq: arguments weren't JSON" in said
+        assert "\x1b" not in said
+        assert "Trying again…" in said
+
+    def test_waiting_for_a_rate_limit_is_said(self, terminal: Terminal) -> None:
+        watch = plan_run._watcher(terminal)
+        reason = ProviderErrorKind.RATE_LIMITED
+        fields = {"iteration": 1, "seconds": 12, "attempt": 3, "max_attempts": 5}
+        watch(ModelCallWaiting(task_id="t", sequence=0, reason=reason, **fields))
+        assert "Waiting 12s for the provider's rate limit (attempt 3/5)" in shown(terminal)

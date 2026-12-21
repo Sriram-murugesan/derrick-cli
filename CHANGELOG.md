@@ -13,9 +13,16 @@ same version.
   itself, such as Git, does.
 - A plan step is told where the project is, that commands have no network, and whether the project
   has a `.venv`. If 5 commands in a row fail, the attempt is stopped and counts as failed.
+- When a model's answer can't be used, such as a tool call whose arguments aren't valid JSON, the
+  model is told what was wrong when Derrick tries again, in Derrick's own words. The provider's
+  message is never passed on to it.
+- While Derrick waits to try a provider again, it says so: "Waiting 12s for the provider's rate
+  limit (attempt 2/5)". Each retry is also logged.
 
 ### Fixed
 
+- "The model's answer was unusable" now says why. When a conversation was too long for the model,
+  it no longer says the answer was unusable.
 - After you said a step was done, `derrick plans run` went straight on to the next step, leaving the
   last step shown as "verifying". It now says the step is done and shows the plan's progress first.
 - A provider's error message showed the user's account or organization identifier, such as Groq's
