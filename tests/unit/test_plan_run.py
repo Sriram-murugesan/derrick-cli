@@ -343,6 +343,19 @@ class TestTheLoop:
         assert [q for q, _ in asked.questions] == ["Carry it out?", "What now?", "Carry it out?"]
         assert "To carry on: derrick plans run" in shown(terminal)
 
+    async def test_saying_its_done_is_confirmed_before_the_next_step(
+        self, terminal: Terminal, asked: Asked
+    ) -> None:
+        runs = FakeRuns(hostile_plan(), [run(), run(step_id="s2", position=1)])
+        asked.answers = ["y", "c", "l"]
+        await run_plan(engine_with(runs), terminal, runs.plan, MODEL)
+        text = shown(terminal)
+        assert "Step s1 is done." in text
+        after = text[text.index("Step s1 is done.") :]
+        # The progress is shown again, with the step done, before the next one is offered.
+        table = next(line for line in after.splitlines() if "[s1]" in line)
+        assert "done" in table and "verifying" not in table
+
     async def test_a_step_whose_dependency_was_skipped_cant_be_carried_out(
         self, terminal: Terminal, asked: Asked
     ) -> None:

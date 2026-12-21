@@ -16,6 +16,8 @@ same version.
 
 ### Fixed
 
+- After you said a step was done, `derrick plans run` went straight on to the next step, leaving the
+  last step shown as "verifying". It now says the step is done and shows the plan's progress first.
 - A provider's error message showed the user's account or organization identifier, such as Groq's
   `org_…` in a rate-limit message. Such identifiers, and email addresses, are now removed from what
   is shown and logged, as the API key already was.

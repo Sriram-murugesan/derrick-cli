@@ -206,7 +206,12 @@ async def _decide(engine: Engine, terminal: Terminal, progress: Progress, run: S
         "a": Decision.ACCEPT_CHANGES,
     }.get(answer)
     if decision is not None:
-        await engine.runs.decide(plan.id, run.step_id, decision)
+        decided = await engine.runs.decide(plan.id, run.step_id, decision)
+        if decision is Decision.CONFIRM:
+            # The menu is gone and the step's box still says "verifying": say what changed.
+            terminal.say(f"Step {safe(run.step_id)} is done.", "green")
+            if decided.plan.status is PlanStatus.IN_PROGRESS:
+                terminal.show(progress_table(decided.plan, decided.steps))
         return True
     match answer:
         case "u" | "o":

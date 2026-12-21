@@ -560,6 +560,30 @@ class TestCarryingOut:
         assert "blocked, undone" in shown
         assert "its changes were undone" in shown
 
+    def test_saying_its_done_shows_it_before_the_next_step(
+        self, server: FakeServer, project: Path, private_home: Path, derrick: Start
+    ) -> None:
+        plan_id = plan(server, project, draft(steps=[step(), step("s2", depends_on=["s1"])]))
+        assert derrick_in(project, "approve", plan_id, "--yes").returncode == 0
+        server.reply(
+            CHAT,
+            calls("finish_step", outcome="done", summary="Done."),
+            says("Done."),
+        )
+        program = derrick("plans", "run", plan_id)
+        program.expect("Start carrying out the plan with this step?")
+        program.type("y")
+        program.expect("Status: verifying")
+        program.expect("What now?")
+        program.type("c")
+        program.expect("Step s1 is done.")
+        program.expect("[s1]")  # the progress, shown again, with the step done
+        program.expect("done")
+        program.expect("Step s2:")
+        program.expect("Carry it out?")
+        program.type("l")
+        assert program.exit_code() == 0
+
     def test_leaving_before_the_first_step(
         self, server: FakeServer, project: Path, private_home: Path, derrick: Start
     ) -> None:
