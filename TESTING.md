@@ -151,6 +151,7 @@ Exit codes are those of `derrick run`: 0 done, 1 failed, 2 wrong usage, 3 someth
 | Only the model's commands find the project's `.venv` on `PATH`, never through a link, and never Derrick's own Git | `test_programs.py::TestProjectEnvironment`, `test_sandbox.py::TestProjectEnvironment` |
 | Stopping, interruptions and two processes never leave a step half recorded | `test_carrying_out.py::test_stopped_while_running`, `test_carrying_out.py::test_left_running_when_derrick_stopped`, `test_carrying_out.py::test_one_process_at_a_time`, `TestStepStore.test_changes_never_overwrite_each_other` |
 | No tool can approve a plan, and plans are never deleted | `TestStore.test_nothing_is_ever_deleted`, `test_planning.py::test_from_goal_to_draft` |
+| A provider's error never shows or logs account identifiers or email addresses, and still says what kind of error it is | `TestErrors.test_account_identifiers_are_removed`, `TestErrors.test_ordinary_words_are_kept`, `TestErrors.test_identifiers_dont_change_what_kind_of_error_it_is`, `test_providers.py::TestEveryProvider::test_account_identifiers_never_appear_in_errors_or_logs` |
 | Secret removal can't be made slow by hostile input | `test_secrets.py::TestSpeed` |
 | The private logo and other private files are never packaged | `test_package.py::test_nothing_private_is_published` |
 

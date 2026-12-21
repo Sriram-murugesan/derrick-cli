@@ -16,6 +16,9 @@ same version.
 
 ### Fixed
 
+- A provider's error message showed the user's account or organization identifier, such as Groq's
+  `org_…` in a rate-limit message. Such identifiers, and email addresses, are now removed from what
+  is shown and logged, as the API key already was.
 - Where the system blocks the sandbox, such as on Ubuntu 24.04 and later without an AppArmor profile
   for bubblewrap, `derrick plans run` said Git couldn't be used. It now says the sandbox can't be
   used, points to `derrick doctor`, and refuses before asking anything. When Git can't be used for

@@ -208,6 +208,38 @@ class TestErrors:
         assert len(clean("x" * 5000)) == 301
         assert clean({"not": "text"}) == ""
 
+    @pytest.mark.parametrize(
+        ("detail", "shown"),
+        [
+            (
+                "Rate limit reached for model `openai/gpt-oss-20b` in organization "
+                "`org_9fake0000example0000000zz` service tier `on_demand`",
+                "in organization `org_[id]` service tier",
+            ),
+            ("You exceeded your quota in org-a1B2c3D4e5F6g7H8i9J0k1L2", "in org-[id]"),
+            ("project proj_Ab12Cd34Ef56Gh78 is over budget", "project proj_[id] is"),
+            ("user-x9Y8w7V6u5T4 has no access", "user-[id] has"),
+            ("contact owner@example.com to raise it", "contact [email] to"),
+        ],
+    )
+    async def test_account_identifiers_are_removed(self, detail: str, shown: str) -> None:
+        for text in (clean(detail), str(status_error("groq", 429, detail))):
+            assert shown in text
+        assert "9fake0000example0000000zz" not in str(status_error("groq", 429, detail))
+
+    async def test_ordinary_words_are_kept(self) -> None:
+        detail = "user_message is too long for organization settings; see project-docs"
+        assert clean(detail) == detail
+
+    async def test_identifiers_dont_change_what_kind_of_error_it_is(self) -> None:
+        detail = (
+            "Rate limit reached for model `m` in organization `org_9fake0000example0000000zz` "
+            "on tokens per minute (TPM): Limit 8000. Please try again in 17.0025s."
+        )
+        error = status_error("groq", 429, detail)
+        assert error.kind is ProviderErrorKind.RATE_LIMITED
+        assert error.retry_after_seconds == pytest.approx(17.0025)
+
     async def test_rejected_key_detail_is_dropped(self) -> None:
         assert str(status_error("p", 401, "Incorrect key sk-...abc")) == "p: HTTP 401"
 

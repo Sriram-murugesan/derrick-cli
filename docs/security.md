@@ -175,6 +175,10 @@ secret with a placeholder:
 This also applies to what you type: if you paste a key, the terminal warns you and the key is
 removed.
 
+A provider's error message is shown and logged without your key, and without the account,
+organization or project identifiers and email addresses providers put in them, such as Groq's
+`org_…`.
+
 It **can't** catch every secret. What it misses is sent to the provider and saved:
 
 - a secret that looks like ordinary text, under an ordinary name (`login: hunter2`);

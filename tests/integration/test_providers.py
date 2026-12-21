@@ -353,6 +353,21 @@ class TestEveryProvider:
             assert KEY not in "".join(traceback.format_exception(error))
         assert KEY not in caplog.text
 
+    async def test_account_identifiers_never_appear_in_errors_or_logs(
+        self, setup: Setup, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.DEBUG)
+        account = "org_9fake0000example0000000zz"
+        for reply in (
+            setup.dialect.error(429, f"Rate limit reached in organization `{account}`"),
+            setup.dialect.error(400, f"bad request for {account}"),
+            setup.dialect.mid_stream_error(f"failed for {account}"),
+        ):
+            setup.reply(reply)
+            error = await setup.fail()
+            assert account not in "".join(traceback.format_exception(error))
+        assert account not in caplog.text
+
 
 class TestHostedProviders:
     async def test_only_our_key_is_sent(self, groq: Setup, monkeypatch: pytest.MonkeyPatch) -> None:

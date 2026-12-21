@@ -519,6 +519,9 @@ session or an error message sees it:
 - other random-looking tokens of 24 characters or more. Words, even run together as names in code, are
   left. On 5,000 files of code this caught about 80% of random tokens, and mistook 7 names for one.
 
+A provider's error message also loses the account, organization and project identifiers and email
+addresses providers put in them (`org_…`, `org-…`, `proj_…`, `user-…`), which identify the user.
+
 The same applies to what the user types, which is cleaned before it is saved or sent (the terminal
 says so), and to the model's answers before they are saved. The file tools refuse to write the
 placeholder back into a file, so a removed secret is never lost.
