@@ -252,7 +252,7 @@ wheels = [
 
 [[package]]
 name = "derrick-cli"
-version = "1.0.0rc1"
+version = "1.0.0rc2"
 source = { editable = "packages/cli" }
 dependencies = [
     { name = "derrick-engine" },
@@ -271,7 +271,7 @@ requires-dist = [
 
 [[package]]
 name = "derrick-engine"
-version = "1.0.0rc1"
+version = "1.0.0rc2"
 source = { editable = "packages/engine" }
 dependencies = [
     { name = "aiosqlite" },
