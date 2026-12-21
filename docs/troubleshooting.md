@@ -31,8 +31,9 @@ Until then `derrick plans run` refuses to carry out plans, saying the sandbox ca
 **"Memory limits are weaker, because systemd can't be used".** A warning, not an error. Commands
 still run in the sandbox, but their memory is limited for each process rather than in total.
 
-**A command can't find a program**, such as `node` or `cargo`. Commands only see system programs and
-well-known development tools. Add the directory that holds the program to the config:
+**A command can't find a program**, such as `node` or `cargo`. Commands only see system programs,
+well-known development tools, and the project's own `.venv`. Add the directory that holds the
+program to the config:
 
 ```yaml
 sandbox:

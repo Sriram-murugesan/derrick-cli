@@ -79,12 +79,18 @@ Commands, searches and the `git` tool run inside
 - can't see your home directory, except well-known development tools (such as uv, cargo and nvm) and
   directories you list under `sandbox.programs`;
 - has no network, and no environment variables, so it can't see your API keys;
+- finds the project's own Python environment, `.venv`, first on `PATH`, if the project has one
+  inside it. Only the model's commands get it: what Derrick runs itself, such as Git, never does,
+  because the project can put any program there;
 - can't see `.git`, because Git history can hold secrets that were deleted long ago. The model uses
   Derrick's own `git` tool, which can only look;
 - sees files that hold secrets as empty;
 - can't change the project's `DERRICK.md`;
 - has limited memory, CPU, processes, temporary space and time (two minutes), and everything it
   starts is stopped when it ends.
+
+While carrying out a plan step, if 5 commands in a row fail, Derrick stops the attempt: commands
+have no network, so a model trying to install what's missing would otherwise keep asking.
 
 If bubblewrap isn't installed or doesn't work, Derrick can't run commands, search or use Git at all.
 It never runs them without the sandbox. `derrick doctor` checks this.

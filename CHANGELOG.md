@@ -7,6 +7,13 @@ same version.
 
 ## Unreleased
 
+### Changed
+
+- Commands find the project's own Python environment, `.venv`, first on `PATH`. Nothing Derrick runs
+  itself, such as Git, does.
+- A plan step is told where the project is, that commands have no network, and whether the project
+  has a `.venv`. If 5 commands in a row fail, the attempt is stopped and counts as failed.
+
 ### Fixed
 
 - Where the system blocks the sandbox, such as on Ubuntu 24.04 and later without an AppArmor profile

@@ -16,8 +16,10 @@ class RunCommand(Tool[RunCommandArguments]):
 
     name = "run_command"
     description = (
-        "Run a shell command in the workspace. It is isolated: there is no network, only the "
-        "workspace can be changed, and there is no .git: use the git tool instead. Files that hold "
+        "Run a shell command in the workspace. It starts in the workspace's folder, with the "
+        "project's .venv, if it has one, first on PATH. It is isolated: there is no network, so "
+        "nothing can be installed or downloaded, only the workspace can be changed, and there is "
+        "no .git: use the git tool instead. Files that hold "
         "secrets, such as .env, look empty, and so may files whose names suggest secrets. "
         "Memory is limited, and it has two minutes to finish."
     )
@@ -35,7 +37,10 @@ class RunCommand(Tool[RunCommandArguments]):
         workspace = context.require_workspace()
         try:
             result = await self._sandbox.run(
-                arguments.command, workspace, on_output=context.report_progress
+                arguments.command,
+                workspace,
+                project_programs=True,
+                on_output=context.report_progress,
             )
         except WorkspaceError as exc:
             raise ToolError(str(exc)) from None

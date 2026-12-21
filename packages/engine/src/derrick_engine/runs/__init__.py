@@ -1,6 +1,7 @@
 """Carrying out approved plans, one step at a time, with the user deciding after each."""
 
 from derrick_engine.runs.runner import (
+    MAX_FAILED_COMMANDS,
     NO_SANDBOX,
     Answer,
     ChooseUndo,
@@ -18,6 +19,7 @@ from derrick_engine.runs.runner import (
 )
 
 __all__ = [
+    "MAX_FAILED_COMMANDS",
     "NO_SANDBOX",
     "Answer",
     "ChooseUndo",

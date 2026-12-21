@@ -476,6 +476,10 @@ command has no network, environment variables or sight of other processes, and e
 killed when it ends. From the home directory it sees only programs: well-known development tools, and
 directories listed in `sandbox.programs`.
 
+**The project's environment.** The model's commands, and only theirs, find the project's `.venv/bin`
+first on `PATH`, when neither folder is a link. Scripts Derrick runs to look at the project, such as
+Git's, never do: the project could put a fake `git` or `printf` there and change what Derrick sees.
+
 **Git.** Commands can't see `.git`, because its history can hold secrets that were removed long ago,
 or never committed at all. Git's own commands therefore don't work in them; the `git` tool does instead.
 `sandbox.share_git: true` in the config gives commands `.git` back.

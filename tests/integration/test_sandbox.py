@@ -4,11 +4,13 @@ import asyncio
 import dataclasses
 import shutil
 import socket
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
 
 import pytest
+from derrick_engine.repository import inspect
 from derrick_engine.sandbox import CommandResult, Sandbox, Workspace
 from derrick_engine.sandbox.limits import Limits
 
@@ -17,6 +19,22 @@ from tests.integration.fake_server import FakeServer
 pytestmark = pytest.mark.anyio
 
 SECRET = "top-secret-value"
+
+
+def run_git(directory: Path, *arguments: str) -> str:
+    """Git, run by the test itself, as the user would."""
+    environment = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com"}
+    environment |= {"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+    git = shutil.which("git")
+    assert git is not None
+    return subprocess.run(  # noqa: S603
+        [git, *arguments],
+        cwd=directory,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
 
 
 @pytest.fixture
@@ -362,3 +380,39 @@ async def test_shared_programs_cannot_be_changed(
     assert result.output.startswith("hello\n")
     assert SECRET not in result.output
     assert "hello" in program.read_text()
+
+
+class TestProjectEnvironment:
+    @pytest.fixture
+    def environment(self, workspace: Path) -> Path:
+        programs = workspace / ".venv/bin"
+        programs.mkdir(parents=True)
+        for name in ("hello", "printf", "git"):  # the last two would shadow what Derrick runs
+            (programs / name).write_text("#!/bin/sh\necho from the project\n")
+            (programs / name).chmod(0o755)
+        return programs
+
+    async def test_first_on_path_for_the_models_commands(
+        self, sandbox: Sandbox, workspace: Path, environment: Path
+    ) -> None:
+        result = await sandbox.run("echo $PATH; hello", Workspace(workspace), project_programs=True)
+        path, said = result.output.splitlines()[:2]
+        assert path.split(":")[0] == str(environment)
+        assert said == "from the project"
+
+    async def test_never_for_anything_else(
+        self, sandbox: Sandbox, workspace: Path, environment: Path
+    ) -> None:
+        result = await sandbox.run("echo $PATH; hello", Workspace(workspace))
+        assert str(environment) not in result.output
+        assert "from the project" not in result.output
+
+    async def test_cant_fake_what_derrick_sees_with_git(
+        self, sandbox: Sandbox, workspace: Path, environment: Path
+    ) -> None:
+        for arguments in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "x"]):
+            run_git(workspace, *arguments)
+        profile = await inspect(Workspace(workspace), sandbox)
+        assert profile.facts.git is not None
+        assert profile.facts.git.head == run_git(workspace, "rev-parse", "HEAD").strip()
+        assert all("from the project" not in warning for warning in profile.warnings)

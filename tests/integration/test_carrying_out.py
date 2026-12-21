@@ -42,6 +42,7 @@ from derrick_engine.plans import PlanStore, StepStore
 from derrick_engine.providers import create_router
 from derrick_engine.repository import inspect
 from derrick_engine.runs import (
+    MAX_FAILED_COMMANDS,
     NO_SANDBOX,
     Decision,
     PlanRunner,
@@ -424,6 +425,44 @@ async def test_a_command_changing_other_files_stops_everything(
         w.answer(w.finish(), OPENAI.text("Done."))
         await w.step(plan)
         assert "notes.md" not in json.dumps(w.sent()[-2]).split("Files it may change")[1]
+
+
+async def test_commands_that_keep_failing_end_the_attempt(tmp_path: Path, sandbox: Sandbox) -> None:
+    async with world(OPENAI, tmp_path, sandbox) as w:
+        plan = await w.approved()
+        w.answer(
+            *(w.call("run_command", command=f"pip install thing{n}") for n in range(8)),
+            w.finish(),
+            OPENAI.text("Done."),
+        )
+        run = await w.step(plan)
+        commands = [r for r in w.results() if r[0] == "run_command"]
+        assert len(commands) == MAX_FAILED_COMMANDS
+        assert all(status is ExecutionStatus.ERROR for _, status, _ in commands)
+        assert run.status is StepStatus.FAILED
+        assert run.failures == 1  # the model's attempt, so it counts
+        assert run.note is not None
+        assert f"{MAX_FAILED_COMMANDS} commands in a row failed" in run.note
+        # The step prompt said why installing can't work.
+        assert "nothing can be downloaded or installed" in json.dumps(w.sent()[0])
+
+
+async def test_a_command_that_works_starts_the_count_again(
+    tmp_path: Path, sandbox: Sandbox
+) -> None:
+    async with world(OPENAI, tmp_path, sandbox) as w:
+        plan = await w.approved()
+        fails = [w.call("run_command", command="false") for _ in range(MAX_FAILED_COMMANDS - 1)]
+        w.answer(
+            *fails,
+            w.call("run_command", command="true"),
+            *fails,
+            w.finish(),
+            OPENAI.text("Done."),
+        )
+        run = await w.step(plan)
+        assert len([r for r in w.results() if r[0] == "run_command"]) == 2 * MAX_FAILED_COMMANDS - 1
+        assert run.status is StepStatus.VERIFYING
 
 
 async def test_what_counts_as_a_failed_attempt(tmp_path: Path, sandbox: Sandbox) -> None:
