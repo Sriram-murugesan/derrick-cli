@@ -9,6 +9,7 @@ nothing else runs until they decide. Only the user decides whether a step is don
 import asyncio
 import json
 import re
+import shutil
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -22,6 +23,7 @@ from derrick_engine.contracts import (
     MAX_STEP_FAILURES,
     AgentEvent,
     ExecutionStatus,
+    GitState,
     ModelRef,
     PermissionDecision,
     PermissionRequested,
@@ -39,7 +41,15 @@ from derrick_engine.planning import CheckedPlan, check
 from derrick_engine.plans import PlanStore, StepStore
 from derrick_engine.providers import create_router
 from derrick_engine.repository import inspect
-from derrick_engine.runs import Decision, PlanRunner, RunError, keep_plan_steps, plan_guard
+from derrick_engine.runs import (
+    NO_SANDBOX,
+    Decision,
+    PlanRunner,
+    RunError,
+    keep_plan_steps,
+    plan_guard,
+)
+from derrick_engine.runs import runner as runner_module
 from derrick_engine.runtime import AgentRuntime
 from derrick_engine.sandbox import Sandbox, Workspace
 from derrick_engine.storage import AuditLog, Database
@@ -120,8 +130,10 @@ class World:
     def finish(self, outcome: str = "done", summary: str = "Changed app.py.") -> Any:
         return self.dialect.call("finish_step", {"outcome": outcome, "summary": summary}, "f")
 
-    async def approved(self, *steps: dict[str, Any]) -> Plan:
-        profile = await inspect(Workspace(self.workspace), self.sandbox)
+    async def approved(self, *steps: dict[str, Any], seen_with: Sandbox | None = None) -> Plan:
+        """An approved plan. `seen_with` is the sandbox the project was looked at with, if not
+        the runner's: a plan can be made where the sandbox works, and carried out where not."""
+        profile = await inspect(Workspace(self.workspace), seen_with or self.sandbox)
         checked = check(PlanDraft.model_validate(draft(*steps)), profile.facts)
         assert isinstance(checked, CheckedPlan), checked
         plan = Plan(
@@ -495,11 +507,60 @@ async def test_a_steps_own_changes_are_not_drift(tmp_path: Path, sandbox: Sandbo
         assert (await w.step(plan)).status is StepStatus.VERIFYING
 
 
-async def test_without_git_it_warns(tmp_path: Path) -> None:
-    async with world(OPENAI, tmp_path, None) as w:
+async def test_without_git_it_warns(tmp_path: Path, sandbox: Sandbox) -> None:
+    async with world(OPENAI, tmp_path, sandbox) as w:
+        shutil.rmtree(w.workspace / ".git")
         plan = await w.approved()
         progress = await w.runner.start(plan.id)
         assert "Git wasn't used" in progress.warnings[0]
+
+
+async def test_without_the_sandbox_it_says_so(tmp_path: Path, sandbox: Sandbox) -> None:
+    # Made where the sandbox worked, carried out where the system blocks it: Git can't be run
+    # there, and the reason is the sandbox, not Git.
+    async with world(OPENAI, tmp_path, None) as w:
+        plan = await w.approved(seen_with=sandbox)
+        assert plan.git is not None
+        assert w.runner.cant_run() == NO_SANDBOX
+        for attempt in (w.runner.start(plan.id), w.step(plan)):
+            with pytest.raises(RunError) as raised:
+                await attempt
+            assert str(raised.value) == NO_SANDBOX
+            assert "derrick doctor" in str(raised.value)
+            assert "docs/platforms.md" in str(raised.value)
+        assert (await w.plans.find(plan.id)).status is PlanStatus.APPROVED  # not even started
+        assert w.sent() == []
+
+
+async def test_why_git_cant_be_used_is_said(
+    tmp_path: Path, sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with world(OPENAI, tmp_path, sandbox) as w:
+        assert w.runner.cant_run() is None
+        plan = await w.approved()
+        looked = await inspect(Workspace(w.workspace), sandbox)
+        timed_out = looked.model_copy(
+            update={
+                "facts": looked.facts.model_copy(
+                    update={
+                        "git": None,
+                        "git_state": GitState.UNAVAILABLE,
+                        "git_problem": "Git couldn't be used, so changes you haven't committed "
+                        "aren't known. Git took too long.",
+                    }
+                )
+            }
+        )
+
+        async def slow_git(*_: object) -> object:
+            return timed_out
+
+        monkeypatch.setattr(runner_module, "inspect", slow_git)
+        with pytest.raises(RunError, match=re.escape("changed since. Git couldn't be used")):
+            await w.runner.start(plan.id)
+        with pytest.raises(RunError, match=r"Git took too long$"):
+            await w.runner.start(plan.id)
+        assert w.sent() == []
 
 
 async def test_only_what_can_be_undone(tmp_path: Path, sandbox: Sandbox) -> None:

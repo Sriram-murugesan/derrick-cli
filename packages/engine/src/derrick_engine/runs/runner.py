@@ -130,6 +130,15 @@ _NOT_THE_MODELS_FAULT = frozenset(
 )
 
 
+NO_SANDBOX = (
+    "Derrick can't use its sandbox on this system, so it can't run commands or check the "
+    "project with Git, and a plan can't be carried out. Run `derrick doctor` to see why. On "
+    "Ubuntu 24.04 and later, AppArmor may be blocking bubblewrap: docs/platforms.md shows how to "
+    "allow it"
+)
+"""Why no plan can be carried out without the sandbox. Git is never run outside it."""
+
+
 class RunError(Exception):
     """Carrying out a plan can't go on. The message is safe to show."""
 
@@ -207,6 +216,10 @@ class PlanRunner:
         """Where carrying out a plan has got to. Changes nothing."""
         plan = await self._get(plan_id)
         return Progress(plan, await self._steps.steps(plan.id))
+
+    def cant_run(self) -> str | None:
+        """Why no plan can be carried out here, or None. Ask before offering to start one."""
+        return NO_SANDBOX if self._sandbox is None else None
 
     async def start(self, plan_id: str) -> Progress:
         """Begin carrying out an approved plan, or carry on with one already begun.
@@ -541,6 +554,8 @@ class PlanRunner:
     async def _start(self, plan: Plan) -> Progress:
         if plan.status not in {PlanStatus.APPROVED, PlanStatus.IN_PROGRESS}:
             raise RunError(f"the plan is {plan.status.value}, so it can't be carried out")
+        if (reason := self.cant_run()) is not None:
+            raise RunError(reason)
         runs = await self._steps.steps(plan.id)
         runs = [await self._recover(plan, run) for run in runs]
         warnings = await self._check_project(plan, runs)
@@ -571,9 +586,10 @@ class PlanRunner:
             raise RunError(f"the project can't be used: {exc}") from None
         git = profile.facts.git
         if git is None:
+            why = profile.facts.git_problem or "Git found no repository."
             raise RunError(
                 "Git can't be used now, though it was when the plan was made, so it isn't known "
-                "whether the project has changed since"
+                f"whether the project has changed since. {why.rstrip('.')}"
             )
         if git.head != plan.git.head:
             raise RunError(

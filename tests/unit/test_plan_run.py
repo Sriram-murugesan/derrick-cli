@@ -34,7 +34,7 @@ from derrick_engine.contracts import (
     StepStatus,
     StepUndone,
 )
-from derrick_engine.runs import Decision, Progress, StepUndo, UndoChoice
+from derrick_engine.runs import NO_SANDBOX, Decision, Progress, RunError, StepUndo, UndoChoice
 from rich.console import Console, RenderableType
 
 from tests.unit.test_plans import KEY, NOW, draft, make_plan, step
@@ -268,6 +268,10 @@ class FakeRuns:
     plan: Plan
     steps: list[StepRun]
     did: list[str] = field(default_factory=list)
+    blocked: str | None = None
+
+    def cant_run(self) -> str | None:
+        return self.blocked
 
     def _progress(self) -> Progress:
         return Progress(self.plan, list(self.steps))
@@ -380,6 +384,17 @@ class TestStarting:
         await run_plan(engine_with(runs), terminal, runs.plan, MODEL)
         assert runs.did == []  # not even started: that can't be taken back
         assert "the plan hasn't been started" in shown(terminal)
+
+    @pytest.mark.parametrize("status", [PlanStatus.APPROVED, PlanStatus.IN_PROGRESS])
+    async def test_refused_before_asking_anything_if_it_cant_run(
+        self, terminal: Terminal, asked: Asked, status: PlanStatus
+    ) -> None:
+        plan = hostile_plan().model_copy(update={"status": status})
+        runs = FakeRuns(plan, [run(), run(step_id="s2", position=1)], blocked=NO_SANDBOX)
+        with pytest.raises(RunError, match="derrick doctor"):
+            await run_plan(engine_with(runs), terminal, runs.plan, MODEL)
+        assert asked.questions == []  # never offered to start what can't be carried out
+        assert runs.did == []
 
     async def test_saying_yes_starts_it_and_runs_the_first_step(
         self, terminal: Terminal, asked: Asked

@@ -26,6 +26,7 @@ search, or use Git.
 **"Derrick can't run commands, because your system blocks bubblewrap".** Usually Ubuntu's
 restriction on user namespaces. See [platforms](platforms.md#linux) for how to allow bubblewrap.
 Inside a container, the container may need to allow user namespaces too.
+Until then `derrick plans run` refuses to carry out plans, saying the sandbox can't be used.
 
 **"Memory limits are weaker, because systemd can't be used".** A warning, not an error. Commands
 still run in the sandbox, but their memory is limited for each process rather than in total.

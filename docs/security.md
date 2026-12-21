@@ -111,6 +111,9 @@ model has no way to. A draft you don't approve expires after seven days, and is 
 Each step may change only the files the plan names for it, and each change still needs your
 permission, as your settings say. Nothing that couldn't be undone may run. If a command changes
 other files, they are kept for you to look at, and nothing else runs until you keep or undo them.
+A plan is only carried out where the sandbox works: Git is never run outside it, so without it
+changes to the project since the plan was made couldn't be noticed. `derrick plans run` then
+refuses before asking anything, and says to run `derrick doctor`.
 
 After each step you decide: it is done, it isn't, try again, skip it, undo it, or stop. What the
 model says about a step is shown as its words, cleaned, and is never passed on to the next step.

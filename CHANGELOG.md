@@ -7,6 +7,13 @@ same version.
 
 ## Unreleased
 
+### Fixed
+
+- Where the system blocks the sandbox, such as on Ubuntu 24.04 and later without an AppArmor profile
+  for bubblewrap, `derrick plans run` said Git couldn't be used. It now says the sandbox can't be
+  used, points to `derrick doctor`, and refuses before asking anything. When Git can't be used for
+  another reason, such as taking too long, the reason is now given.
+
 ## 1.0.0rc2 - 2026-12-20
 
 The second release candidate. It adds plans: Derrick proposes a plan for a change, you approve it,

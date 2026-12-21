@@ -61,8 +61,10 @@ _FIRST = [("y", "Yes"), (_LATER, "Not now")]
 async def run_plan(engine: Engine, terminal: Terminal, plan: Plan, model: ModelRef) -> None:
     """Carry out the plan until it is finished, or the user leaves it for later.
 
-    Raises `RunError` if it can't be carried out now.
+    Raises `RunError` if it can't be carried out now, before asking anything.
     """
+    if (reason := engine.runs.cant_run()) is not None:
+        raise RunError(reason)
     agreed = False
     if plan.status is PlanStatus.APPROVED:
         # Starting can't be taken back, so it waits until the user says to carry out a step.

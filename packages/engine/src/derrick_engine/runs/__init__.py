@@ -1,6 +1,7 @@
 """Carrying out approved plans, one step at a time, with the user deciding after each."""
 
 from derrick_engine.runs.runner import (
+    NO_SANDBOX,
     Answer,
     ChooseUndo,
     Decision,
@@ -17,6 +18,7 @@ from derrick_engine.runs.runner import (
 )
 
 __all__ = [
+    "NO_SANDBOX",
     "Answer",
     "ChooseUndo",
     "Decision",
