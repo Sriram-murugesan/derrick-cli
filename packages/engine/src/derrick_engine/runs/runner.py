@@ -65,7 +65,13 @@ from derrick_engine.contracts import (
 from derrick_engine.plans import PlanError, PlanStore, StepStore
 from derrick_engine.repository import inspect
 from derrick_engine.runtime import AgentRuntime, CommandError
-from derrick_engine.sandbox import Sandbox, Workspace, WorkspaceError
+from derrick_engine.sandbox import (
+    PROJECT_ENVIRONMENT,
+    Sandbox,
+    Workspace,
+    WorkspaceError,
+    project_environment,
+)
 from derrick_engine.storage import data_dir
 
 type Answer = Callable[[PermissionRequested], Awaitable[PermissionDecision]]
@@ -130,6 +136,23 @@ _NOT_THE_MODELS_FAULT = frozenset(
 )
 
 
+NO_SANDBOX = (
+    "Derrick can't use its sandbox on this system, so it can't run commands or check the "
+    "project with Git, and a plan can't be carried out. Run `derrick doctor` to see why. On "
+    "Ubuntu 24.04 and later, AppArmor may be blocking bubblewrap: docs/platforms.md shows how to "
+    "allow it"
+)
+"""Why no plan can be carried out without the sandbox. Git is never run outside it."""
+
+
+MAX_FAILED_COMMANDS = 5
+"""Commands in a row that may fail before Derrick stops the attempt."""
+COMMANDS_KEEP_FAILING = (
+    f"{MAX_FAILED_COMMANDS} commands in a row failed, so Derrick stopped it. Commands have no "
+    "network, so what isn't installed can't be installed"
+)
+
+
 class RunError(Exception):
     """Carrying out a plan can't go on. The message is safe to show."""
 
@@ -178,7 +201,18 @@ class _Attempt:
     reason: FailureReason | None = None
     message: str = ""
     refused: int = 0
+    failed_commands: int = 0
+    """Commands in a row that ran and failed."""
+    gave_up: bool = False
+    """Stopped by Derrick, because too many commands in a row failed."""
     events: list[AgentEvent] = field(default_factory=list)
+
+    def end(self, how: str) -> None:
+        """Record how the task ended: as failed, if Derrick stopped it for failing commands."""
+        if self.gave_up:
+            self.ended, self.reason, self.message = "failed", None, COMMANDS_KEEP_FAILING
+        else:
+            self.ended = how
 
 
 class PlanRunner:
@@ -207,6 +241,10 @@ class PlanRunner:
         """Where carrying out a plan has got to. Changes nothing."""
         plan = await self._get(plan_id)
         return Progress(plan, await self._steps.steps(plan.id))
+
+    def cant_run(self) -> str | None:
+        """Why no plan can be carried out here, or None. Ask before offering to start one."""
+        return NO_SANDBOX if self._sandbox is None else None
 
     async def start(self, plan_id: str) -> Progress:
         """Begin carrying out an approved plan, or carry on with one already begun.
@@ -424,13 +462,14 @@ class PlanRunner:
         scope = StepScope(
             plan_id=plan.id, step_id=step.id, files=frozenset(f.path for f in step.files)
         )
+        environment = await asyncio.to_thread(project_environment, plan.workspace)
         with self._runtime.subscribe() as events:
             try:
                 self._runtime.send(
                     StartTask(
                         request_id=request_id,
                         session_id=run.session_id,
-                        prompt=_prompt(plan, runs, step),
+                        prompt=_prompt(plan, runs, step, environment=environment is not None),
                         model=model,
                         workspace=plan.workspace,
                         purpose=TaskPurpose.EXECUTE,
@@ -456,15 +495,18 @@ class PlanRunner:
                             event.result.status is ExecutionStatus.DENIED
                         ):
                             attempt.refused += 1
+                        case ToolExecutionFinished() if event.result.tool_name == "run_command":
+                            self._count_command(attempt, event.result.status)
                         case TaskCompleted():
-                            attempt.ended = "completed"
+                            attempt.end("completed")
                             return
                         case TaskFailed():
-                            attempt.ended, attempt.reason = "failed", event.reason
-                            attempt.message = event.message
+                            attempt.end("failed")
+                            if not attempt.gave_up:
+                                attempt.reason, attempt.message = event.reason, event.message
                             return
                         case TaskCancelled():
-                            attempt.ended = "cancelled"
+                            attempt.end("cancelled")
                             return
                         case _:
                             pass
@@ -474,6 +516,20 @@ class PlanRunner:
                         self._runtime.send(CancelTask(task_id=attempt.task_id))
                 attempt.ended = "cancelled"
                 raise
+
+    def _count_command(self, attempt: _Attempt, status: ExecutionStatus) -> None:
+        """Stop an attempt whose commands keep failing: the model is stuck, and each try asks."""
+        if status is ExecutionStatus.SUCCESS:
+            attempt.failed_commands = 0
+            return
+        if status is not ExecutionStatus.ERROR:
+            return
+        attempt.failed_commands += 1
+        if attempt.failed_commands >= MAX_FAILED_COMMANDS and not attempt.gave_up:
+            attempt.gave_up = True
+            if attempt.task_id is not None:
+                with suppress(CommandError):
+                    self._runtime.send(CancelTask(task_id=attempt.task_id))
 
     async def _ask(self, event: PermissionRequested, answer: Answer) -> None:
         try:
@@ -494,7 +550,8 @@ class PlanRunner:
     ) -> StepRun:
         """Record how an attempt went, and everything it changed."""
         assert run.session_id is not None  # noqa: S101 - set when it started running
-        if attempt.ended in {"cancelled", "interrupted"} and attempt.task_id is not None:
+        stopped = attempt.ended in {"cancelled", "interrupted"} or attempt.gave_up
+        if stopped and attempt.task_id is not None:
             await self._wait_for_end(attempt.task_id)
         current = next(r for r in await self._steps.steps(plan.id) if r.step_id == run.step_id)
         changed, complete, outside = await self._changes(plan, step, run.session_id)
@@ -541,6 +598,8 @@ class PlanRunner:
     async def _start(self, plan: Plan) -> Progress:
         if plan.status not in {PlanStatus.APPROVED, PlanStatus.IN_PROGRESS}:
             raise RunError(f"the plan is {plan.status.value}, so it can't be carried out")
+        if (reason := self.cant_run()) is not None:
+            raise RunError(reason)
         runs = await self._steps.steps(plan.id)
         runs = [await self._recover(plan, run) for run in runs]
         warnings = await self._check_project(plan, runs)
@@ -571,9 +630,10 @@ class PlanRunner:
             raise RunError(f"the project can't be used: {exc}") from None
         git = profile.facts.git
         if git is None:
+            why = profile.facts.git_problem or "Git found no repository."
             raise RunError(
                 "Git can't be used now, though it was when the plan was made, so it isn't known "
-                "whether the project has changed since"
+                f"whether the project has changed since. {why.rstrip('.')}"
             )
         if git.head != plan.git.head:
             raise RunError(
@@ -794,7 +854,9 @@ def _decide(run: StepRun, decision: Decision, now: datetime) -> StepRun:
             raise RunError("that can't be decided about one step")
 
 
-def _prompt(plan: Plan, runs: list[StepRun], step: PlanStepDraft) -> str:
+def _prompt(
+    plan: Plan, runs: list[StepRun], step: PlanStepDraft, *, environment: bool = False
+) -> str:
     """What the step's task is asked. Only the approved plan and Derrick's own records: never
     what an earlier step's model said, which could carry instructions from what it read."""
     criteria = {criterion.id: criterion.text for criterion in plan.draft.criteria}
@@ -822,7 +884,18 @@ def _prompt(plan: Plan, runs: list[StepRun], step: PlanStepDraft) -> str:
         lines += [
             f"- {titles.get(run.step_id, run.step_id)}: {run.status.value}" for run in earlier
         ]
-    lines += ["", "When it is finished, or you can't go on, call finish_step."]
+    lines += [
+        "",
+        f"The project is at {plan.workspace}. Commands start there, in a sandbox without network "
+        "access: nothing can be downloaded or installed. If a check needs something that isn't "
+        "installed, don't try to install it: say so when you call finish_step.",
+        f"Its Python environment, {PROJECT_ENVIRONMENT}, is first on PATH, so `python` is its."
+        if environment
+        else f"It has no Python environment ({PROJECT_ENVIRONMENT}), so commands can use only the "
+        "programs already installed on this system.",
+        "",
+        "When it is finished, or you can't go on, call finish_step.",
+    ]
     return "\n".join(lines)
 
 

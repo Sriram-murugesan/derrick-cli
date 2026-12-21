@@ -48,10 +48,13 @@ async def ask_permission(
     call: ToolCall,
     workspace: Path | None,
     permissions: frozenset[Permission] = frozenset(),
+    *,
+    in_plan: bool = False,
 ) -> PermissionDecision:
     """Show exactly what would happen, and ask.
 
-    Anything cut short is said to be, so that nothing can hide at the end.
+    Anything cut short is said to be, so that nothing can hide at the end. `in_plan` is for a
+    plan's step, which is undone from `derrick plans run`, not with chat's /undo.
     """
     title, lines = _describe(call, workspace)
     destructive = Permission.FILESYSTEM_DESTROY in permissions
@@ -74,14 +77,20 @@ async def ask_permission(
                 "bold red",
             )
         elif destructive:
+            # Shown for every command, as Derrick doesn't guess what one does. So it is quiet,
+            # leaving the strong colours for the warnings above.
+            undo = "Undoing the step in derrick plans run" if in_plan else "/undo"
             terminal.say(
-                "This could change or delete any file in the project. /undo can put files back, "
-                "but nothing else.",
-                "yellow",
+                f"Commands can change or delete files. {undo} can put files back, but nothing "
+                "else.",
+                "dim",
             )
         options = [
             ("y", "Yes"),
-            ("a", f"Yes, and don't ask about {again} again in this chat"),
+            (
+                "a",
+                f"Yes, and don't ask about {again} again in this {'step' if in_plan else 'chat'}",
+            ),
             ("n", "No"),
         ]
         if call.name == "remember" or irreversible or sensitive:

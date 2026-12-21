@@ -62,6 +62,8 @@ class RepositoryFacts(Contract):
     """Only for a repository Git could read. Otherwise changes can't be compared with a commit."""
     git_state: GitState = GitState.NOT_A_REPOSITORY
     """If not given, follows from `git`."""
+    git_problem: str | None = None
+    """Why Git couldn't be used, if there may be a repository but it couldn't. Safe to show."""
 
     @model_validator(mode="before")
     @classmethod

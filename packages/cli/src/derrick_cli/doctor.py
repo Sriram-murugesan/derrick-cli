@@ -8,6 +8,7 @@ from derrick_engine.contracts import ModelRef, ProviderError, TaskOrigin
 from derrick_engine.host import Engine, open_engine
 from derrick_engine.storage import StorageError
 
+from derrick_cli.auth import OLD_FILE_NOTICE, keys_in_old_file
 from derrick_cli.terminal import Terminal
 
 
@@ -20,6 +21,8 @@ class Doctor:
         try:
             config = load_config()
             self._good("Your settings are valid")
+            if keys_in_old_file(config):
+                self._warn(OLD_FILE_NOTICE)
             async with open_engine(config, TaskOrigin.CLI) as engine:
                 self._good("The database works")
                 self._check_sandbox(engine)

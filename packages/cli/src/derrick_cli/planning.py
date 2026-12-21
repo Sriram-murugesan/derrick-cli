@@ -9,6 +9,7 @@ from pathlib import Path
 
 from derrick_engine.contracts import (
     ModelCallFailed,
+    ModelCallWaiting,
     ModelRef,
     Permission,
     PermissionDecision,
@@ -30,7 +31,7 @@ from derrick_engine.host import Engine
 from derrick_cli.auth import with_hint
 from derrick_cli.permission import ask_permission, summarize
 from derrick_cli.terminal import Terminal
-from derrick_cli.text import warn_if_secret
+from derrick_cli.text import trying_again, waiting, warn_if_secret
 
 
 async def make_plan(
@@ -80,10 +81,11 @@ async def make_plan(
                 case ToolExecutionFinished() if event.result.error:
                     terminal.say(event.result.error, "yellow", indent=2)
                 case ModelCallFailed() if event.will_retry:
-                    terminal.say("The model's answer was unusable. Trying again…", "yellow")
+                    terminal.say(trying_again(event), "yellow")
+                case ModelCallWaiting():
+                    terminal.say(waiting(event), "yellow")
                 case TaskCompleted():
-                    if event.text.strip():
-                        terminal.say(event.text, "dim")
+                    terminal.say_markdown(event.text, "dim")
                     break
                 case TaskFailed():
                     terminal.error(with_hint(event.message, event.provider_error))

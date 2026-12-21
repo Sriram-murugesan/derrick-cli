@@ -205,7 +205,7 @@ to use `derrick plans run`. Skipping it would undo something older underneath it
 
 | What happens | Result |
 |---|---|
-| The model's output is empty or unusable | Tried again, up to twice in a row |
+| The model's output is empty or unusable | Tried again, up to twice in a row, telling the model what was wrong |
 | A tool fails or is denied | The model is told, and carries on |
 | Tool calls were cut off by the output limit | Not run. The model is told to take smaller steps |
 | The last allowed model call asks for tools | Not run, because the model would never see the results |
@@ -381,7 +381,8 @@ The router:
 1. finds the provider;
 2. checks that the model supports tools or structured output, if the request needs them, so
    that unsupported requests are never sent;
-3. streams the response, retrying temporary failures until the first item arrives.
+3. streams the response, retrying temporary failures until the first item arrives. Each wait is
+   logged, and the runtime sends `ModelCallWaiting` so the interface can say why nothing happens.
 
 | Provider | API | Where capabilities come from |
 |---|---|---|
@@ -476,6 +477,10 @@ command has no network, environment variables or sight of other processes, and e
 killed when it ends. From the home directory it sees only programs: well-known development tools, and
 directories listed in `sandbox.programs`.
 
+**The project's environment.** The model's commands, and only theirs, find the project's `.venv/bin`
+first on `PATH`, when neither folder is a link. Scripts Derrick runs to look at the project, such as
+Git's, never do: the project could put a fake `git` or `printf` there and change what Derrick sees.
+
 **Git.** Commands can't see `.git`, because its history can hold secrets that were removed long ago,
 or never committed at all. Git's own commands therefore don't work in them; the `git` tool does instead.
 `sandbox.share_git: true` in the config gives commands `.git` back.
@@ -514,6 +519,9 @@ session or an error message sees it:
 - long base64, such as the lines of a private key;
 - other random-looking tokens of 24 characters or more. Words, even run together as names in code, are
   left. On 5,000 files of code this caught about 80% of random tokens, and mistook 7 names for one.
+
+A provider's error message also loses the account, organization and project identifiers and email
+addresses providers put in them (`org_…`, `org-…`, `proj_…`, `user-…`), which identify the user.
 
 The same applies to what the user types, which is cleaned before it is saved or sent (the terminal
 says so), and to the model's answers before they are saved. The file tools refuse to write the

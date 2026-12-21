@@ -384,6 +384,17 @@ mistaken for undoing the whole step. `failed` is no longer a plan status: nothin
 because a step that fails waits for the user. A stored plan with that status would be reported as
 damaged and left out, like any other unreadable plan, and kept.
 
+## 070: After an unusable answer, the model is told what was wrong, in Derrick's words
+Trying again with the same request tends to get the same mistake. So the retry ends with a note
+saying what was wrong and how a tool call should look. The note is Derrick's own text: the
+provider's message is untrusted and could say anything, so it is shown to the user but never sent
+to the model. The note is sent with that request only and never saved, because the answer it is
+about wasn't saved either, and it would otherwise make the user's next message look ignored.
+
+The router tells the runtime before each wait, which sends `ModelCallWaiting`, so a rate limit
+doesn't look like Derrick has stopped. `ModelCallFailed` now says what kind of failure it was, so
+an interface doesn't call a request that was too long an unusable answer.
+
 ## Open questions
 
 - **Ollama's `truncate` and `shift` options** should make prompts that are too long fail instead

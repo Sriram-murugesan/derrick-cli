@@ -73,6 +73,7 @@ async def inspect(
     listing: _Listing | None = None
 
     state, reason = _git_state(workspace.root, sandbox)
+    git_problem = reason
     if reason:
         warnings.append(reason)
     if state is GitState.REPOSITORY and sandbox is not None:
@@ -83,9 +84,10 @@ async def inspect(
             found = "Git took too long."
         if isinstance(found, str):
             state = GitState.UNAVAILABLE
-            warnings.append(
+            git_problem = (
                 f"Git couldn't be used, so changes you haven't committed aren't known. {found}"
             )
+            warnings.append(git_problem)
         else:
             git, listing, submodules = found
     if listing is None:
@@ -113,7 +115,11 @@ async def inspect(
     analysis = analyze(listing.files, contents)
     return RepositoryProfile(
         facts=RepositoryFacts(
-            files=frozenset(listing.files), complete=listing.complete, git=git, git_state=state
+            files=frozenset(listing.files),
+            complete=listing.complete,
+            git=git,
+            git_state=state,
+            git_problem=git_problem if state is GitState.UNAVAILABLE else None,
         ),
         languages=analysis.languages,
         manifests=analysis.manifests,

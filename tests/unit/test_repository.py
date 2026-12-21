@@ -298,12 +298,14 @@ class TestGitState:
         assert profile.git_state is GitState.NOT_A_REPOSITORY
         assert profile.facts.git is None
         assert profile.warnings == ()
+        assert profile.facts.git_problem is None
 
     async def test_without_a_sandbox_git_is_never_run(self, tmp_path: Path) -> None:
         git_repository(write(tmp_path, {"a.py": ""}))
         profile = await look(tmp_path, None)
         assert profile.git_state is GitState.UNAVAILABLE
         assert "without the sandbox" in profile.warnings[0]
+        assert profile.facts.git_problem == profile.warnings[0]  # kept, to explain it later
         assert profile.facts.files == {"a.py"}
 
     async def test_inside_a_repository_above(self, tmp_path: Path) -> None:
@@ -414,6 +416,7 @@ class TestGitOutput:
         assert profile.git_state is GitState.UNAVAILABLE
         assert profile.facts.git is None
         assert "fatal: bad" in profile.warnings[0]
+        assert profile.facts.git_problem == profile.warnings[0]
         assert profile.facts.files == {"a.py"}  # listed without Git instead
 
     async def test_too_much_output(self, tmp_path: Path) -> None:
@@ -483,6 +486,8 @@ class TestTimeLimit:
         profile = await look(git_repository(tmp_path), sandbox, seconds=0.05)
         assert profile.git_state is GitState.UNAVAILABLE
         assert any("took too long" in warning for warning in profile.warnings)
+        assert profile.facts.git_problem is not None
+        assert "took too long" in profile.facts.git_problem
 
     async def test_manifests_are_not_read_after_the_deadline(self, tmp_path: Path) -> None:
         write(tmp_path, {"pyproject.toml": "[project]\ndependencies=['django']\n"})

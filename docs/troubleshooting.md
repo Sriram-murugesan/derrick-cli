@@ -26,12 +26,14 @@ search, or use Git.
 **"Derrick can't run commands, because your system blocks bubblewrap".** Usually Ubuntu's
 restriction on user namespaces. See [platforms](platforms.md#linux) for how to allow bubblewrap.
 Inside a container, the container may need to allow user namespaces too.
+Until then `derrick plans run` refuses to carry out plans, saying the sandbox can't be used.
 
 **"Memory limits are weaker, because systemd can't be used".** A warning, not an error. Commands
 still run in the sandbox, but their memory is limited for each process rather than in total.
 
-**A command can't find a program**, such as `node` or `cargo`. Commands only see system programs and
-well-known development tools. Add the directory that holds the program to the config:
+**A command can't find a program**, such as `node` or `cargo`. Commands only see system programs,
+well-known development tools, and the project's own `.venv`. Add the directory that holds the
+program to the config:
 
 ```yaml
 sandbox:
@@ -57,7 +59,8 @@ the key without showing it, so it must be run in a terminal, not with the key pi
 use an environment variable.
 
 **"API key in a plain-text file (run: derrick auth migrate)".** An older version saved the key in
-`~/.config/derrick/.env`. `derrick auth migrate` moves it to your keychain.
+`~/.config/derrick/.env`. `derrick auth migrate` moves it to your keychain. Until then, Derrick
+mentions it once a day, and `derrick doctor` always does.
 
 **A provider error.** Derrick says what kind it is and what to do. See
 [providers](providers.md#when-a-provider-fails). To check every provider at once: `derrick providers

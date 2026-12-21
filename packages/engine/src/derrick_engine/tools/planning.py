@@ -110,10 +110,11 @@ class SubmitPlan(Tool[SubmitPlanArguments]):
             shown = "\n".join(f"- {problem}" for problem in result[:MAX_PROBLEMS_SHOWN])
             more = len(result) - MAX_PROBLEMS_SHOWN
             left = MAX_REJECTED - rejected - 1
+            tries = "1 more try" if left == 1 else f"{left} more tries"
             raise ToolError(
                 "The plan has problems, so it wasn't saved. "
                 + (
-                    f"Fix all of them and submit it again ({left} more tries):\n"
+                    f"Fix all of them and submit it again ({tries}):\n"
                     if left
                     else "That was the last try: explain the problems to the user.\n"
                 )

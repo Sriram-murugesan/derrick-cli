@@ -1,5 +1,7 @@
 """API keys, and whether providers work. Keys are never shown."""
 
+import time
+
 from derrick_engine.config import (
     Config,
     KeySource,
@@ -13,10 +15,17 @@ from derrick_engine.config import (
 )
 from derrick_engine.contracts import ProviderError, ProviderErrorKind
 from derrick_engine.host import try_provider
+from derrick_engine.storage import data_dir
 from pydantic import SecretStr
 
 from derrick_cli.models import UsageError
 from derrick_cli.terminal import Terminal
+
+OLD_FILE_NOTICE = (
+    "Your API keys are in a plain-text file. To move them to your keychain: derrick auth migrate"
+)
+# Every command used to say so, which made it easy to stop reading.
+_NOTICE_EVERY_SECONDS = 24 * 60 * 60
 
 _HINTS = {
     ProviderErrorKind.AUTHENTICATION: "To check your API keys: derrick auth status",
@@ -76,17 +85,38 @@ def show_status(terminal: Terminal, config: Config) -> None:
         terminal.say("Keys you save are kept in your system's keychain.", "dim")
 
 
-def warn_about_old_file(terminal: Terminal, config: Config) -> None:
-    """Keys used to be kept in a plain-text file. Says so if any still are."""
+def keys_in_old_file(config: Config) -> bool:
+    """Whether any key in use is still in the plain-text file keys used to be kept in."""
     if not old_key_file().exists():
-        return
-    found = find_api_keys(config)
-    if any(source is KeySource.OLD_FILE for _, source in found.values()):
-        terminal.say(
-            "Your API keys are in a plain-text file. To move them to your keychain: "
-            "derrick auth migrate",
-            "yellow",
-        )
+        return False
+    return any(source is KeySource.OLD_FILE for _, source in find_api_keys(config).values())
+
+
+def warn_about_old_file(terminal: Terminal, config: Config, *, always: bool = False) -> None:
+    """Say if keys are still in the plain-text file: once a day, unless `always`."""
+    if keys_in_old_file(config) and (always or _notice_due()):
+        terminal.say(OLD_FILE_NOTICE, "yellow")
+
+
+def _notice_due() -> bool:
+    """Whether a day has passed since the notice was last shown, noting that it now is.
+
+    If that can't be told or noted, it is shown: too often is better than never.
+    """
+    marker = data_dir() / "old-key-file-notice"
+    try:
+        if time.time() - marker.stat().st_mtime < _NOTICE_EVERY_SECONDS:
+            return False
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return True
+    try:
+        marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        marker.touch(mode=0o600)
+    except OSError:
+        pass
+    return True
 
 
 def _key_name(config: Config, provider: str) -> str:

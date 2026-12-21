@@ -787,6 +787,8 @@ async def _decide(plan_id: str, decision: PlanStatus, yes: bool) -> None:
     async with await Database.open() as database:
         store = PlanStore(database)
         found = await store.find(plan_id)
+        if _already(found, decision):
+            return
         possible = found.status is PlanStatus.DRAFT and not (
             decision is PlanStatus.APPROVED and found.has_blocking_questions
         )
@@ -810,6 +812,28 @@ async def _decide(plan_id: str, decision: PlanStatus, yes: bool) -> None:
         terminal.say(f"To carry it out: derrick plans run {short_id(decided)}", "dim")
     else:
         terminal.say(f"Rejected plan {short_id(decided)}. It's kept, so you can still see it.")
+
+
+def _already(plan: Plan, decision: PlanStatus) -> bool:
+    """Say so if the plan was already decided that way. Doing it again changes nothing."""
+    name = short_id(plan)
+    if plan.status is PlanStatus.REJECTED and decision is PlanStatus.REJECTED:
+        terminal.say(f"Plan {name} is already rejected.")
+        return True
+    if decision is not PlanStatus.APPROVED:
+        return False
+    match plan.status:
+        case PlanStatus.APPROVED:
+            terminal.say(f"Plan {name} is already approved.")
+            terminal.say(f"To carry it out: derrick plans run {name}", "dim")
+        case PlanStatus.IN_PROGRESS:
+            terminal.say(f"Plan {name} is already approved, and is being carried out.")
+            terminal.say(f"To carry on: derrick plans run {name}", "dim")
+        case PlanStatus.COMPLETED:
+            terminal.say(f"Plan {name} was already approved, and has been carried out.")
+        case _:
+            return False
+    return True
 
 
 def _fail(message: str) -> int:

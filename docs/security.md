@@ -79,12 +79,18 @@ Commands, searches and the `git` tool run inside
 - can't see your home directory, except well-known development tools (such as uv, cargo and nvm) and
   directories you list under `sandbox.programs`;
 - has no network, and no environment variables, so it can't see your API keys;
+- finds the project's own Python environment, `.venv`, first on `PATH`, if the project has one
+  inside it. Only the model's commands get it: what Derrick runs itself, such as Git, never does,
+  because the project can put any program there;
 - can't see `.git`, because Git history can hold secrets that were deleted long ago. The model uses
   Derrick's own `git` tool, which can only look;
 - sees files that hold secrets as empty;
 - can't change the project's `DERRICK.md`;
 - has limited memory, CPU, processes, temporary space and time (two minutes), and everything it
   starts is stopped when it ends.
+
+While carrying out a plan step, if 5 commands in a row fail, Derrick stops the attempt: commands
+have no network, so a model trying to install what's missing would otherwise keep asking.
 
 If bubblewrap isn't installed or doesn't work, Derrick can't run commands, search or use Git at all.
 It never runs them without the sandbox. `derrick doctor` checks this.
@@ -111,6 +117,9 @@ model has no way to. A draft you don't approve expires after seven days, and is 
 Each step may change only the files the plan names for it, and each change still needs your
 permission, as your settings say. Nothing that couldn't be undone may run. If a command changes
 other files, they are kept for you to look at, and nothing else runs until you keep or undo them.
+A plan is only carried out where the sandbox works: Git is never run outside it, so without it
+changes to the project since the plan was made couldn't be noticed. `derrick plans run` then
+refuses before asking anything, and says to run `derrick doctor`.
 
 After each step you decide: it is done, it isn't, try again, skip it, undo it, or stop. What the
 model says about a step is shown as its words, cleaned, and is never passed on to the next step.
@@ -166,6 +175,10 @@ secret with a placeholder:
 This also applies to what you type: if you paste a key, the terminal warns you and the key is
 removed.
 
+A provider's error message is shown and logged without your key, and without the account,
+organization or project identifiers and email addresses providers put in them, such as Groq's
+`org_…`.
+
 It **can't** catch every secret. What it misses is sent to the provider and saved:
 
 - a secret that looks like ordinary text, under an ordinary name (`login: hunter2`);
@@ -208,5 +221,6 @@ it, and asks again whenever it changes.
 - Not visible to commands, which get no environment variables.
 
 Versions before 1.0 kept keys in `~/.config/derrick/.env`. Derrick still reads that file, warns
-about it, and `derrick auth migrate` moves the keys to the keychain. Each is removed from the file
+about it once a day (and every time in `derrick doctor` and `derrick setup`), and
+`derrick auth migrate` moves the keys to the keychain. Each is removed from the file
 once the keychain has it, and the file is deleted when nothing else is left in it.

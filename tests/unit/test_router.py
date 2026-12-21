@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
 
@@ -16,7 +17,7 @@ from derrick_engine.contracts import (
     ToolDefinition,
     UserMessage,
 )
-from derrick_engine.providers import ModelRouter
+from derrick_engine.providers import ModelRouter, RetryWait
 from derrick_engine.providers.errors import clean, parse_retry_after, status_error
 
 pytestmark = pytest.mark.anyio
@@ -82,6 +83,13 @@ class Harness:
     async def run(self, request: ModelRequest = REQUEST) -> list[ModelStreamItem]:
         return [item async for item in self.router.stream("fake", request)]
 
+    async def run_watching(self) -> list[RetryWait]:
+        waits: list[RetryWait] = []
+        async with aclosing(self.router.stream("fake", REQUEST, on_wait=waits.append)) as items:
+            async for _ in items:
+                pass
+        return waits
+
 
 class TestRetries:
     async def test_success_needs_no_retry(self) -> None:
@@ -136,6 +144,44 @@ class TestRetries:
     async def test_bugs_are_not_hidden(self) -> None:
         with pytest.raises(ZeroDivisionError):
             await Harness([ZeroDivisionError()], [DONE]).run()
+
+
+class TestWaitsAreReported:
+    """So the user isn't left wondering why nothing happens, and the log says why."""
+
+    async def test_each_wait_is_reported_before_it(self) -> None:
+        slow = ProviderError(ProviderErrorKind.RATE_LIMITED, "slow", retry_after_seconds=7)
+        harness = Harness([slow], [UNAVAILABLE], [DONE])
+        waits = await harness.run_watching()
+        assert [(w.seconds, w.attempt, w.max_attempts, w.error) for w in waits] == [
+            (7, 2, 3, slow),
+            (harness.delays[1], 3, 3, UNAVAILABLE),
+        ]
+
+    async def test_nothing_is_reported_without_a_wait(self) -> None:
+        harness = Harness([ProviderError(ProviderErrorKind.AUTHENTICATION, "bad key")])
+        waits: list[RetryWait] = []
+        with pytest.raises(ProviderError):
+            async for _ in harness.router.stream("fake", REQUEST, on_wait=waits.append):
+                pass
+        assert waits == []
+
+    async def test_each_retry_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        slow = ProviderError(ProviderErrorKind.RATE_LIMITED, "fake: slow", retry_after_seconds=7)
+        with caplog.at_level(logging.WARNING, logger="derrick_engine.providers.router"):
+            await Harness([slow], [DONE]).run()
+        (record,) = caplog.records
+        assert record.getMessage() == (
+            "fake: slow (rate_limited); trying again in 7.0s, attempt 2 of 3"
+        )
+
+    async def test_the_last_failure_is_not_logged_as_a_retry(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        logged = caplog.at_level(logging.WARNING, logger="derrick_engine.providers.router")
+        with logged, pytest.raises(ProviderError):
+            await Harness(*[[UNAVAILABLE]] * 3).run()
+        assert len(caplog.records) == 2
 
 
 class TestStream:
@@ -207,6 +253,38 @@ class TestErrors:
         assert clean("bad key sk-1!\n\x1b[31mred", "sk-1") == "bad key [redacted]! [31mred"
         assert len(clean("x" * 5000)) == 301
         assert clean({"not": "text"}) == ""
+
+    @pytest.mark.parametrize(
+        ("detail", "shown"),
+        [
+            (
+                "Rate limit reached for model `openai/gpt-oss-20b` in organization "
+                "`org_9fake0000example0000000zz` service tier `on_demand`",
+                "in organization `org_[id]` service tier",
+            ),
+            ("You exceeded your quota in org-a1B2c3D4e5F6g7H8i9J0k1L2", "in org-[id]"),
+            ("project proj_Ab12Cd34Ef56Gh78 is over budget", "project proj_[id] is"),
+            ("user-x9Y8w7V6u5T4 has no access", "user-[id] has"),
+            ("contact owner@example.com to raise it", "contact [email] to"),
+        ],
+    )
+    async def test_account_identifiers_are_removed(self, detail: str, shown: str) -> None:
+        for text in (clean(detail), str(status_error("groq", 429, detail))):
+            assert shown in text
+        assert "9fake0000example0000000zz" not in str(status_error("groq", 429, detail))
+
+    async def test_ordinary_words_are_kept(self) -> None:
+        detail = "user_message is too long for organization settings; see project-docs"
+        assert clean(detail) == detail
+
+    async def test_identifiers_dont_change_what_kind_of_error_it_is(self) -> None:
+        detail = (
+            "Rate limit reached for model `m` in organization `org_9fake0000example0000000zz` "
+            "on tokens per minute (TPM): Limit 8000. Please try again in 17.0025s."
+        )
+        error = status_error("groq", 429, detail)
+        assert error.kind is ProviderErrorKind.RATE_LIMITED
+        assert error.retry_after_seconds == pytest.approx(17.0025)
 
     async def test_rejected_key_detail_is_dropped(self) -> None:
         assert str(status_error("p", 401, "Incorrect key sk-...abc")) == "p: HTTP 401"

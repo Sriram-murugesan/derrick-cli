@@ -13,6 +13,7 @@ from derrick_engine.contracts import (
     AgentEvent,
     CancelTask,
     ModelCallFailed,
+    ModelCallWaiting,
     ModelRef,
     PermissionDecision,
     PermissionRequested,
@@ -48,6 +49,7 @@ from derrick_cli.input import choose
 from derrick_cli.permission import MAX_LINES, ask_permission, show_lines, summarize
 from derrick_cli.plan_view import progress_table, safe, short_id, step_style
 from derrick_cli.terminal import ORANGE, Terminal
+from derrick_cli.text import trying_again, waiting
 from derrick_cli.undo import file_lines, one_line
 
 MAX_REPORT_LINES = 20
@@ -61,8 +63,10 @@ _FIRST = [("y", "Yes"), (_LATER, "Not now")]
 async def run_plan(engine: Engine, terminal: Terminal, plan: Plan, model: ModelRef) -> None:
     """Carry out the plan until it is finished, or the user leaves it for later.
 
-    Raises `RunError` if it can't be carried out now.
+    Raises `RunError` if it can't be carried out now, before asking anything.
     """
+    if (reason := engine.runs.cant_run()) is not None:
+        raise RunError(reason)
     agreed = False
     if plan.status is PlanStatus.APPROVED:
         # Starting can't be taken back, so it waits until the user says to carry out a step.
@@ -149,7 +153,9 @@ async def _start_step(
     async def answer_permission(event: PermissionRequested) -> PermissionDecision:
         terminal.stop_activity()
         try:
-            return await ask_permission(terminal, event.call, plan.workspace, event.permissions)
+            return await ask_permission(
+                terminal, event.call, plan.workspace, event.permissions, in_plan=True
+            )
         except (KeyboardInterrupt, EOFError):
             # As in a chat: Escape stops the step. It is refused, and recorded as stopped.
             with suppress(CommandError):
@@ -176,9 +182,11 @@ def _watcher(terminal: Terminal) -> Watch:
             case ToolExecutionFinished() if event.result.error:
                 terminal.say(event.result.error, "yellow", indent=2)
             case ModelCallFailed() if event.will_retry:
-                terminal.say("The model's answer was unusable. Trying again…", "yellow")
-            case TaskCompleted() if event.text.strip():
-                terminal.say(event.text, "dim")
+                terminal.say(trying_again(event), "yellow")
+            case ModelCallWaiting():
+                terminal.say(waiting(event), "yellow")
+            case TaskCompleted():
+                terminal.say_markdown(event.text, "dim")
             case TaskFailed():
                 terminal.error(with_hint(event.message, event.provider_error))
             case TaskCancelled():
@@ -204,7 +212,12 @@ async def _decide(engine: Engine, terminal: Terminal, progress: Progress, run: S
         "a": Decision.ACCEPT_CHANGES,
     }.get(answer)
     if decision is not None:
-        await engine.runs.decide(plan.id, run.step_id, decision)
+        decided = await engine.runs.decide(plan.id, run.step_id, decision)
+        if decision is Decision.CONFIRM:
+            # The menu is gone and the step's box still says "verifying": say what changed.
+            terminal.say(f"Step {safe(run.step_id)} is done.", "green")
+            if decided.plan.status is PlanStatus.IN_PROGRESS:
+                terminal.show(progress_table(decided.plan, decided.steps))
         return True
     match answer:
         case "u" | "o":

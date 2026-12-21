@@ -1,12 +1,17 @@
 """Making text safe to show."""
 
+import math
 from typing import TYPE_CHECKING
 from unicodedata import category
 
+from derrick_engine.contracts import ModelCallFailed, ModelCallWaiting, ProviderErrorKind
 from derrick_engine.sandbox import remove_secrets
 
 if TYPE_CHECKING:
     from derrick_cli.terminal import Terminal
+
+# A provider's message can be long, and only the start says what went wrong.
+_MAX_REASON = 200
 
 # Joins emoji together.
 _ZERO_WIDTH_JOINER = "\N{ZERO WIDTH JOINER}"
@@ -33,3 +38,22 @@ def warn_if_secret(terminal: "Terminal", text: str) -> None:
             "What looked like a secret was removed from your message, so it isn't saved or sent.",
             "yellow",
         )
+
+
+def trying_again(event: ModelCallFailed) -> str:
+    """Say why a model call is being made again."""
+    reason = event.message.strip().rstrip(".")
+    if len(reason) > _MAX_REASON:
+        reason = reason[: _MAX_REASON - 1].rstrip() + "…"
+    if event.kind is ProviderErrorKind.CONTEXT_TOO_LONG:
+        return f"That was too much for the model ({reason}). Trying again with less…"
+    return f"The model's answer was unusable: {reason}. Trying again…"
+
+
+def waiting(event: ModelCallWaiting) -> str:
+    """Say why nothing is happening while Derrick waits to call the model again."""
+    seconds = max(1, math.ceil(event.seconds))
+    attempt = f"attempt {event.attempt}/{event.max_attempts}"
+    if event.reason is ProviderErrorKind.RATE_LIMITED:
+        return f"Waiting {seconds}s for the provider's rate limit ({attempt})…"
+    return f"The provider didn't answer. Waiting {seconds}s to try again ({attempt})…"

@@ -7,6 +7,43 @@ same version.
 
 ## Unreleased
 
+### Changed
+
+- Commands find the project's own Python environment, `.venv`, first on `PATH`. Nothing Derrick runs
+  itself, such as Git, does.
+- A plan step is told where the project is, that commands have no network, and whether the project
+  has a `.venv`. If 5 commands in a row fail, the attempt is stopped and counts as failed.
+- When a model's answer can't be used, such as a tool call whose arguments aren't valid JSON, the
+  model is told what was wrong when Derrick tries again, in Derrick's own words. The provider's
+  message is never passed on to it.
+- While Derrick waits to try a provider again, it says so: "Waiting 12s for the provider's rate
+  limit (attempt 2/5)". Each retry is also logged.
+- The notice that API keys are in the old plain-text file is shown once a day, not by every command.
+  `derrick doctor` and `derrick setup` always show it.
+- The warning before a command is shorter and quieter, as it is shown for every command. While a
+  plan is carried out, it points to undoing the step in `derrick plans run`, not chat's `/undo`.
+- The model's closing words after making a plan, or a step, are shown as Markdown, cleaned as chat's
+  answers are.
+- The planning model is told that approving a plan changes and runs nothing, so it doesn't say
+  otherwise.
+
+### Fixed
+
+- Approving a plan that is already approved, or rejecting one already rejected, said "a plan cannot
+  go from approved to approved" and failed. It now says it already is, and how to carry it out.
+- The planning model was told it had "1 more tries".
+- "The model's answer was unusable" now says why. When a conversation was too long for the model,
+  it no longer says the answer was unusable.
+- After you said a step was done, `derrick plans run` went straight on to the next step, leaving the
+  last step shown as "verifying". It now says the step is done and shows the plan's progress first.
+- A provider's error message showed the user's account or organization identifier, such as Groq's
+  `org_…` in a rate-limit message. Such identifiers, and email addresses, are now removed from what
+  is shown and logged, as the API key already was.
+- Where the system blocks the sandbox, such as on Ubuntu 24.04 and later without an AppArmor profile
+  for bubblewrap, `derrick plans run` said Git couldn't be used. It now says the sandbox can't be
+  used, points to `derrick doctor`, and refuses before asking anything. When Git can't be used for
+  another reason, such as taking too long, the reason is now given.
+
 ## 1.0.0rc2 - 2026-12-20
 
 The second release candidate. It adds plans: Derrick proposes a plan for a change, you approve it,

@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from typing import Self
 
 from derrick_engine.sandbox.limits import Limits
-from derrick_engine.sandbox.programs import Programs, find_programs
+from derrick_engine.sandbox.programs import Programs, find_programs, project_environment
 from derrick_engine.sandbox.scan import PROTECTED_NAMES, Found, Identity, scan
 from derrick_engine.sandbox.workspace import Workspace
 
@@ -121,18 +121,26 @@ class Sandbox:
         *,
         writable: bool = True,
         git: bool = False,
+        project_programs: bool = False,
         max_output: int = 20_000,
         on_output: Callable[[str], None] = lambda text: None,
     ) -> CommandResult:
         """Run a shell command. If cancelled, kills it and everything it started.
 
-        Unless `writable`, it can only read the workspace. With `git`, it can read `.git`.
+        Unless `writable`, it can only read the workspace. With `git`, it can read `.git`. With
+        `project_programs`, the project's own environment, if it has one, comes first on PATH:
+        only for the model's commands, because the project can put any program there.
         """
         found = await asyncio.to_thread(scan, workspace.root)
+        environment = (
+            await asyncio.to_thread(project_environment, workspace.root)
+            if project_programs
+            else None
+        )
         with _empty() as empty:
             return await self._run(
                 [
-                    *self._arguments(workspace, found, empty, writable, git),
+                    *self._arguments(workspace, found, empty, writable, git, environment),
                     "/bin/sh",
                     "-c",
                     command,
@@ -186,10 +194,17 @@ class Sandbox:
         return True
 
     def _arguments(
-        self, workspace: Workspace, found: Found, empty: Path, writable: bool, git: bool
+        self,
+        workspace: Workspace,
+        found: Found,
+        empty: Path,
+        writable: bool,
+        git: bool,
+        environment: Path | None = None,
     ) -> list[str]:
         root = str(workspace.root)
-        search_path = ":".join([*map(str, self._programs.searched), _PATH])
+        first = [str(environment)] if environment is not None else []
+        search_path = ":".join([*first, *map(str, self._programs.searched), _PATH])
         arguments = [
             *self.limits.outer,
             self._bubblewrap,
