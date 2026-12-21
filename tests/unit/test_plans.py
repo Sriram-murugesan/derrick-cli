@@ -568,9 +568,13 @@ class TestSubmitPlan:
 
     async def test_three_tries_at_most(self, tools: Tools) -> None:
         bad = draft(steps=[step(depends_on=["ghost"])])
+        said = []
         for _ in range(MAX_REJECTED):
             with pytest.raises(ToolError) as caught:
                 await tools.run(bad)
+            said.append(str(caught.value))
+        assert "(2 more tries)" in said[0]
+        assert "(1 more try)" in said[1]
         assert "That was the last try" in str(caught.value)
         with pytest.raises(ToolError, match="no more are accepted"):
             await tools.run(draft())  # even a valid one

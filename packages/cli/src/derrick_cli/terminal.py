@@ -11,6 +11,7 @@ from rich.console import Console, Group, RenderableType
 from rich.live import Live
 from rich.padding import Padding
 from rich.spinner import Spinner
+from rich.styled import Styled
 from rich.table import Table
 from rich.text import Text
 
@@ -46,6 +47,11 @@ class Terminal:
     def say(self, text: str = "", style: str = "", *, indent: int = 0) -> None:
         content = Text(clean(text), style)
         self.show(Padding(content, (0, 0, 0, indent), expand=False) if indent else content)
+
+    def say_markdown(self, text: str, style: str = "") -> None:
+        """Show Markdown from a model, cleaned."""
+        if text.strip():
+            self.show(Styled(SafeMarkdown(text.strip("\n")), style))
 
     def error(self, text: str) -> None:
         self.say(f"Error: {text}", "red")

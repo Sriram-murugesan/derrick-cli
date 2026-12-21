@@ -221,5 +221,6 @@ it, and asks again whenever it changes.
 - Not visible to commands, which get no environment variables.
 
 Versions before 1.0 kept keys in `~/.config/derrick/.env`. Derrick still reads that file, warns
-about it, and `derrick auth migrate` moves the keys to the keychain. Each is removed from the file
+about it once a day (and every time in `derrick doctor` and `derrick setup`), and
+`derrick auth migrate` moves the keys to the keychain. Each is removed from the file
 once the keychain has it, and the file is deleted when nothing else is left in it.

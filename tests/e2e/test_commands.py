@@ -235,6 +235,19 @@ class TestAuth:
             for key in ("old-key-321", "chain-key-654", "env-key-987"):
                 assert key not in output.stdout + output.stderr
 
+    @pytest.mark.usefixtures("old_file")
+    def test_the_plain_text_file_is_mentioned_once_a_day(
+        self, server: FakeServer, project: Path
+    ) -> None:
+        """Every command used to say so, which made it easy to stop reading. Doctor always does."""
+        notice = "Your API keys are in a plain-text file"
+        server.reply(CHAT, says("One"), says("Two"))
+        first, second = (run("run", "-w", str(project), "hi") for _ in range(2))
+        assert notice in first.stderr
+        assert notice not in second.stderr
+        assert second.stdout.strip() == "Two"
+        assert notice in " ".join(run("doctor").stdout.split())
+
     def test_migrate(self, settings: Path, old_file: Path) -> None:
         result = run("auth", "migrate")
         assert "GROQ_API_KEY" in result.stdout

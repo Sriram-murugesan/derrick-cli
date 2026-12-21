@@ -30,7 +30,7 @@ async def set_up(terminal: Terminal) -> None:
     config = load_config()
     terminal.say("Welcome to Derrick.", "bold")
     terminal.say("Press Ctrl+C to stop at any time, and set up later with: derrick setup", "dim")
-    warn_about_old_file(terminal, config)
+    warn_about_old_file(terminal, config, always=True)
     terminal.say()
     terminal.say("Which provider do you want to use?", "bold")
     found = set(find_api_keys(config))

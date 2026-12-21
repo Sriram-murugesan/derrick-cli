@@ -59,7 +59,8 @@ the key without showing it, so it must be run in a terminal, not with the key pi
 use an environment variable.
 
 **"API key in a plain-text file (run: derrick auth migrate)".** An older version saved the key in
-`~/.config/derrick/.env`. `derrick auth migrate` moves it to your keychain.
+`~/.config/derrick/.env`. `derrick auth migrate` moves it to your keychain. Until then, Derrick
+mentions it once a day, and `derrick doctor` always does.
 
 **A provider error.** Derrick says what kind it is and what to do. See
 [providers](providers.md#when-a-provider-fails). To check every provider at once: `derrick providers

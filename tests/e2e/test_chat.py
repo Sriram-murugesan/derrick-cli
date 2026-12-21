@@ -518,7 +518,7 @@ class TestCommands:
         (project / "a").write_text("x")
         program = derrick()
         self.ask(program, server, "echo hi")
-        program.expect("could change or delete any file")
+        program.expect("/undo can put files back")
         program.expect("this exact command")
         program.expect("Esc to stop")
         program.enter("a")

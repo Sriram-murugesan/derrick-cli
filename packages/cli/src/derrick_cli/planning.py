@@ -85,8 +85,7 @@ async def make_plan(
                 case ModelCallWaiting():
                     terminal.say(waiting(event), "yellow")
                 case TaskCompleted():
-                    if event.text.strip():
-                        terminal.say(event.text, "dim")
+                    terminal.say_markdown(event.text, "dim")
                     break
                 case TaskFailed():
                     terminal.error(with_hint(event.message, event.provider_error))

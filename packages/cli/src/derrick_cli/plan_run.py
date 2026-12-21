@@ -153,7 +153,9 @@ async def _start_step(
     async def answer_permission(event: PermissionRequested) -> PermissionDecision:
         terminal.stop_activity()
         try:
-            return await ask_permission(terminal, event.call, plan.workspace, event.permissions)
+            return await ask_permission(
+                terminal, event.call, plan.workspace, event.permissions, in_plan=True
+            )
         except (KeyboardInterrupt, EOFError):
             # As in a chat: Escape stops the step. It is refused, and recorded as stopped.
             with suppress(CommandError):
@@ -183,8 +185,8 @@ def _watcher(terminal: Terminal) -> Watch:
                 terminal.say(trying_again(event), "yellow")
             case ModelCallWaiting():
                 terminal.say(waiting(event), "yellow")
-            case TaskCompleted() if event.text.strip():
-                terminal.say(event.text, "dim")
+            case TaskCompleted():
+                terminal.say_markdown(event.text, "dim")
             case TaskFailed():
                 terminal.error(with_hint(event.message, event.provider_error))
             case TaskCancelled():

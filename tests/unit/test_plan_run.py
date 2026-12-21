@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from derrick_cli import plan_run
+from derrick_cli import permission, plan_run
 from derrick_cli.plan_run import choose_undo, report_undo, run_plan, show_step
 from derrick_cli.plan_view import progress_table
 from derrick_cli.terminal import Terminal
@@ -28,6 +28,7 @@ from derrick_engine.contracts import (
     ModelCallFailed,
     ModelCallWaiting,
     ModelRef,
+    Permission,
     Plan,
     PlanStatus,
     ProviderErrorKind,
@@ -36,6 +37,8 @@ from derrick_engine.contracts import (
     StepRun,
     StepStatus,
     StepUndone,
+    TaskCompleted,
+    ToolCall,
 )
 from derrick_engine.runs import NO_SANDBOX, Decision, Progress, RunError, StepUndo, UndoChoice
 from rich.console import Console, RenderableType
@@ -443,3 +446,44 @@ class TestWatching:
         fields = {"iteration": 1, "seconds": 12, "attempt": 3, "max_attempts": 5}
         watch(ModelCallWaiting(task_id="t", sequence=0, reason=reason, **fields))
         assert "Waiting 12s for the provider's rate limit (attempt 3/5)" in shown(terminal)
+
+    def test_the_steps_closing_words_are_rendered_markdown(self, terminal: Terminal) -> None:
+        watch = plan_run._watcher(terminal)
+        watch(TaskCompleted(task_id="t", sequence=0, text=f"Added **/health**. {HOSTILE}"))
+        said = shown(terminal)
+        assert "Added /health." in said
+        assert "**" not in said
+        assert "\x1b" not in said
+
+
+class TestCommandWarning:
+    """Chat's /undo can't undo a plan's step, so a step's commands point to the right undo."""
+
+    @pytest.fixture
+    def options(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        offered: list[str] = []
+
+        async def choose(question: str, choices: Sequence[tuple[str, str]]) -> str:
+            offered.extend(text for _, text in choices)
+            return "y"
+
+        monkeypatch.setattr(permission, "choose", choose)
+        return offered
+
+    @pytest.mark.parametrize(
+        ("in_plan", "undo", "scope"),
+        [
+            (True, "Undoing the step in derrick plans run can put files back", "in this step"),
+            (False, "/undo can put files back", "in this chat"),
+        ],
+    )
+    async def test_the_way_to_undo_fits_where_it_runs(
+        self, terminal: Terminal, options: list[str], in_plan: bool, undo: str, scope: str
+    ) -> None:
+        call = ToolCall(id="c", name="run_command", arguments_json='{"command": "pwd"}')
+        destroy = frozenset({Permission.FILESYSTEM_DESTROY})
+        await permission.ask_permission(terminal, call, Path("/w"), destroy, in_plan=in_plan)
+        said = " ".join(shown(terminal).split())
+        assert f"Commands can change or delete files. {undo}, but nothing else." in said
+        assert "/undo" not in said if in_plan else "derrick plans run" not in said
+        assert any(option.endswith(scope) for option in options)

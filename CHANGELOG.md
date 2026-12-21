@@ -18,9 +18,20 @@ same version.
   message is never passed on to it.
 - While Derrick waits to try a provider again, it says so: "Waiting 12s for the provider's rate
   limit (attempt 2/5)". Each retry is also logged.
+- The notice that API keys are in the old plain-text file is shown once a day, not by every command.
+  `derrick doctor` and `derrick setup` always show it.
+- The warning before a command is shorter and quieter, as it is shown for every command. While a
+  plan is carried out, it points to undoing the step in `derrick plans run`, not chat's `/undo`.
+- The model's closing words after making a plan, or a step, are shown as Markdown, cleaned as chat's
+  answers are.
+- The planning model is told that approving a plan changes and runs nothing, so it doesn't say
+  otherwise.
 
 ### Fixed
 
+- Approving a plan that is already approved, or rejecting one already rejected, said "a plan cannot
+  go from approved to approved" and failed. It now says it already is, and how to carry it out.
+- The planning model was told it had "1 more tries".
 - "The model's answer was unusable" now says why. When a conversation was too long for the model,
   it no longer says the answer was unusable.
 - After you said a step was done, `derrick plans run` went straight on to the next step, leaving the
