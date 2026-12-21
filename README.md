@@ -15,6 +15,8 @@ changes.
 
 You need Linux or WSL2, [uv](https://docs.astral.sh/uv/), and
 [bubblewrap](https://github.com/containers/bubblewrap) (`sudo apt install bubblewrap`).
+On Ubuntu 24.04 and later, AppArmor blocks bubblewrap until you allow it: if `derrick doctor`
+says so, add the profile shown in [platforms](docs/platforms.md#linux).
 
 ```bash
 uv tool install derrick-cli

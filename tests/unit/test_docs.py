@@ -116,3 +116,13 @@ def test_every_guide_is_linked_from_the_readme() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     for guide in (ROOT / "docs").glob("*.md"):
         assert f"(docs/{guide.name})" in readme, guide.name
+
+
+@pytest.mark.parametrize("document", ["README.md", "docs/installation.md"])
+def test_installing_bubblewrap_mentions_ubuntus_block(document: str) -> None:
+    # Installed but blocked, bubblewrap can't run commands or Git, so plans can't be carried out.
+    text = (ROOT / document).read_text(encoding="utf-8")
+    install = text.index("apt install bubblewrap")
+    after = text[install : install + 600]
+    assert "AppArmor" in after
+    assert "platforms.md#linux" in after
