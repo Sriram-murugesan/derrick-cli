@@ -7,7 +7,7 @@ same version.
 
 ## Unreleased
 
-## 1.0.0rc2 - 2026-12-20
+## 1.0.0rc2 - 2026-12-21
 
 The second release candidate. It adds plans: Derrick proposes a plan for a change, you approve it,
 and Derrick carries it out a step at a time while you decide after each step.
