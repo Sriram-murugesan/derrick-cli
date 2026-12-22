@@ -37,10 +37,13 @@ two packages, always released together with the same version:
 
 ## Finding your way
 
-Ask the code graph before searching raw files:
+Ask the code graph before searching raw files, then read only the lines it points to:
 
-    graphify query "<question>"    graphify explain "PlanRunner"    graphify path "A" "B"
+    graphify explain "PlanRunner"               # file and line, and what it uses and is used by
+    graphify query "ModelRouter retry" --budget 800
+    graphify path "PlanRunner" "PermissionManager" --undirected
 
+Name classes or functions: plain-English questions match loosely. Never open `graphify-out/` files.
 If `graphify-out/` is missing or stale (it records the commit it was built from), refresh it with
 `GRAPHIFY_BACKEND=none graphify update .`. It is local only and never committed.
 
