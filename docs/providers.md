@@ -90,9 +90,12 @@ Some providers don't say what their models can do. Under `models`, you can say:
 
 ## When a provider fails
 
-Derrick retries failures that may pass, such as a provider being briefly unavailable or too busy, up
-to 5 times by default, and says how long it is waiting: "Waiting 12s for the provider's rate limit
-(attempt 2/5)". It doesn't retry those that can't, and says what to do:
+Derrick retries failures that may pass, such as a provider being briefly unavailable, up to 5 times
+by default, and says how long it is waiting: "The provider didn't answer. Waiting 3s to try again
+(attempt 2/5)". A rate limit that says when it ends, such as Groq's limit of tokens per minute,
+passes if Derrick waits, so Derrick waits for it however often it is hit, up to 5 minutes in all
+for one call: "Waiting 12s for the provider's rate limit". It doesn't retry failures that can't
+pass, and says what to do:
 
 | Problem | What to do |
 |---|---|
@@ -113,10 +116,12 @@ A failure never loses your conversation: continue it with `derrick --continue`. 
 already run aren't run again. The message that failed isn't kept, as it may be why it failed, so
 send it again if you need to.
 
-The number of attempts and the longest wait between them are in the config:
+The number of attempts, the longest wait between them, and how long one call may wait for rate
+limits in all are in the config:
 
 ```yaml
 retry:
   max_attempts: 5
   max_delay_seconds: 60
+  max_rate_limit_wait_seconds: 300
 ```

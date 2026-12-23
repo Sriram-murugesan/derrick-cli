@@ -522,7 +522,7 @@ class TestRun:
         result = self.run(project, "hi")
         assert (result.returncode, result.stdout.strip()) == (0, "Done")
         assert "used up" not in result.stderr
-        assert "Waiting 1s for the provider's rate limit (attempt 2/5)" in result.stderr
+        assert "Waiting 1s for the provider's rate limit…" in result.stderr
         assert len(server.requests(CHAT)) == 2
 
     def test_an_unusable_answer_is_explained_and_tried_again(

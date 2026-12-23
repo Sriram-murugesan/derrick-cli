@@ -445,7 +445,7 @@ class TestWatching:
         reason = ProviderErrorKind.RATE_LIMITED
         fields = {"iteration": 1, "seconds": 12, "attempt": 3, "max_attempts": 5}
         watch(ModelCallWaiting(task_id="t", sequence=0, reason=reason, **fields))
-        assert "Waiting 12s for the provider's rate limit (attempt 3/5)" in shown(terminal)
+        assert "Waiting 12s for the provider's rate limit…" in shown(terminal)
 
     def test_the_steps_closing_words_are_rendered_markdown(self, terminal: Terminal) -> None:
         watch = plan_run._watcher(terminal)

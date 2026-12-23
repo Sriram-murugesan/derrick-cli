@@ -130,15 +130,22 @@ class TestTryingAgain:
     @pytest.mark.parametrize(
         ("seconds", "reason", "said"),
         [
-            (7.2, ProviderErrorKind.RATE_LIMITED, "Waiting 8s for the provider's rate limit"),
-            (0.01, ProviderErrorKind.RATE_LIMITED, "Waiting 1s for the provider's rate limit"),
-            (3, ProviderErrorKind.UNAVAILABLE, "The provider didn't answer. Waiting 3s to try"),
+            (7.2, ProviderErrorKind.RATE_LIMITED, "Waiting 8s for the provider's rate limit…"),
+            (0.01, ProviderErrorKind.RATE_LIMITED, "Waiting 1s for the provider's rate limit…"),
+            (
+                3,
+                ProviderErrorKind.UNAVAILABLE,
+                "The provider didn't answer. Waiting 3s to try again (attempt 2/5)…",
+            ),
         ],
     )
     def test_waiting_is_said(self, seconds: float, reason: ProviderErrorKind, said: str) -> None:
-        shown = waiting(self.waiting(seconds, reason))
-        assert shown.startswith(said)
-        assert shown.endswith("(attempt 2/5)…")
+        assert waiting(self.waiting(seconds, reason)) == said
+
+    def test_rate_limit_waits_dont_count_attempts(self) -> None:
+        """They don't use up attempts, so "attempt 7/5" would only mislead."""
+        event = self.waiting(5, ProviderErrorKind.RATE_LIMITED).model_copy(update={"attempt": 7})
+        assert "attempt" not in waiting(event)
 
 
 def test_model_names_can_contain_slashes() -> None:
