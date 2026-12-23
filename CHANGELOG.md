@@ -5,7 +5,11 @@ Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic
 Versioning](https://semver.org/). `derrick-cli` and `derrick-engine` are released together, with the
 same version.
 
-## Unreleased
+## 1.0.0rc3 - 2026-12-23
+
+The third release candidate. It fixes what the first runs of plans with real models found: planning
+on Groq's free tier, the sandbox being blocked on Ubuntu 24.04 and later, account identifiers in
+provider errors, and how plans and commands explain themselves.
 
 ### Changed
 
@@ -48,6 +52,20 @@ same version.
   for bubblewrap, `derrick plans run` said Git couldn't be used. It now says the sandbox can't be
   used, points to `derrick doctor`, and refuses before asking anything. When Git can't be used for
   another reason, such as taking too long, the reason is now given.
+
+### Known limitations
+
+- Plans have been tried with free models from Groq and OpenRouter. Small models may need a few tries
+  to propose a plan in the right form.
+- Steps are carried out one at a time, never in parallel, by one model.
+- Whether a step is done is your decision. Derrick shows what the step changed and what the model
+  says, but doesn't run the step's checks itself.
+- If a new commit is made in the project while a plan is being carried out, the rest of the plan is
+  refused, and a new plan is needed.
+- Undoing covers only the project's files. It can't undo anything a step did outside them, though
+  commands still run without network access.
+- The warning before a command is shown for every command, as Derrick doesn't guess what a command
+  does.
 
 ## 1.0.0rc2 - 2026-12-20
 
