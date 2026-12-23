@@ -59,8 +59,11 @@ def status_error(
         kind = ProviderErrorKind.QUOTA_EXHAUSTED
     elif status == HTTPStatus.TOO_MANY_REQUESTS:
         kind = ProviderErrorKind.RATE_LIMITED
-        if wait is None:
-            wait = _wait_in_message(text)
+        # A header in whole seconds can end before the limit does, while the message says to
+        # the millisecond. Waiting too little only costs another refused request and wait.
+        in_message = _wait_in_message(text)
+        if in_message is not None and (wait is None or in_message > wait):
+            wait = in_message
     elif status in (HTTPStatus.NOT_FOUND, HTTPStatus.BAD_REQUEST) and _NO_MODEL.search(text):
         kind = ProviderErrorKind.MODEL_NOT_FOUND
     elif status in (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.GATEWAY_TIMEOUT):

@@ -17,7 +17,7 @@ same version.
   model is told what was wrong when Derrick tries again, in Derrick's own words. The provider's
   message is never passed on to it.
 - While Derrick waits to try a provider again, it says so: "Waiting 12s for the provider's rate
-  limit (attempt 2/5)". Each retry is also logged.
+  limit". Each retry is also logged.
 - The notice that API keys are in the old plain-text file is shown once a day, not by every command.
   `derrick doctor` and `derrick setup` always show it.
 - The warning before a command is shorter and quieter, as it is shown for every command. While a
@@ -29,6 +29,11 @@ same version.
 
 ### Fixed
 
+- Planning with Groq's free tier gave up after hitting its limit of tokens per minute 5 times,
+  though waiting would have worked. A rate limit that says when it ends no longer uses up attempts:
+  Derrick waits for it, up to 5 minutes in all for one call (`retry.max_rate_limit_wait_seconds`).
+  It waits for the longer of the provider's `Retry-After` header and its message's "try again
+  in…", and at least 1 second.
 - Approving a plan that is already approved, or rejecting one already rejected, said "a plan cannot
   go from approved to approved" and failed. It now says it already is, and how to carry it out.
 - The planning model was told it had "1 more tries".
