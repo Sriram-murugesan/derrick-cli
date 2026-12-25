@@ -53,7 +53,9 @@ def trying_again(event: ModelCallFailed) -> str:
 def waiting(event: ModelCallWaiting) -> str:
     """Say why nothing is happening while Derrick waits to call the model again."""
     seconds = max(1, math.ceil(event.seconds))
-    attempt = f"attempt {event.attempt}/{event.max_attempts}"
     if event.reason is ProviderErrorKind.RATE_LIMITED:
-        return f"Waiting {seconds}s for the provider's rate limit ({attempt})…"
+        # Rate limits that say when they end are waited out however often they are hit, so
+        # a count of attempts would only mislead.
+        return f"Waiting {seconds}s for the provider's rate limit…"
+    attempt = f"attempt {event.attempt}/{event.max_attempts}"
     return f"The provider didn't answer. Waiting {seconds}s to try again ({attempt})…"

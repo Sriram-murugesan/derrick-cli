@@ -70,9 +70,8 @@ published without the maintainer's approval. Before a release:
 4. Look at what is in each file in `dist/`, and install it in a clean environment:
    `uv tool install --find-links dist derrick-cli`, then `derrick --version` and `derrick doctor`.
 5. In CHANGELOG.md, give the Unreleased section the version and date, and keep the README's status
-   note true. Before 1.0.0, replace the **[contact to be decided before release]** placeholder in
-   CODE_OF_CONDUCT.md with a real private contact, and turn on GitHub's private vulnerability
-   reporting, which SECURITY.md relies on.
+   note true. Check that GitHub's private vulnerability reporting is still on: SECURITY.md and
+   CODE_OF_CONDUCT.md send reports to it.
 6. Once that is merged into `main`, tag it with the version and push the tag, for example
    `git tag v1.0.0 origin/main && git push origin v1.0.0`.
 

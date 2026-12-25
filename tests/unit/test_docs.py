@@ -126,3 +126,10 @@ def test_installing_bubblewrap_mentions_ubuntus_block(document: str) -> None:
     after = text[install : install + 600]
     assert "AppArmor" in after
     assert "platforms.md#linux" in after
+
+
+def test_conduct_reports_have_a_private_contact() -> None:
+    """The placeholder had to be replaced before 1.0.0."""
+    text = (ROOT / "CODE_OF_CONDUCT.md").read_text()
+    assert "to be decided" not in text
+    assert "/security/advisories/new" in text

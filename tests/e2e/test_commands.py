@@ -522,7 +522,7 @@ class TestRun:
         result = self.run(project, "hi")
         assert (result.returncode, result.stdout.strip()) == (0, "Done")
         assert "used up" not in result.stderr
-        assert "Waiting 1s for the provider's rate limit (attempt 2/5)" in result.stderr
+        assert "Waiting 1s for the provider's rate limit…" in result.stderr
         assert len(server.requests(CHAT)) == 2
 
     def test_an_unusable_answer_is_explained_and_tried_again(
@@ -544,6 +544,26 @@ class TestRun:
         assert "Derrick note" not in first
         assert "wasn't a valid tool call" in second
         assert "Failed to parse" not in second
+
+    def test_a_mistake_passed_on_by_openrouter_is_tried_again(
+        self, server: FakeServer, project: Path
+    ) -> None:
+        """OpenRouter sends Groq's "could not be parsed" as a plain 400, which ended the task."""
+        error = {
+            "code": 400,
+            "message": (
+                "Upstream error from Groq: Parsing failed. The model generated output that "
+                "could not be parsed. Please adjust your prompt. See 'failed_generation' for more "
+                "details."
+            ),
+            "metadata": {"provider_name": "Groq"},
+        }
+        server.reply(CHAT, Reply(to_json({"error": error}), status=400), says("Done"))
+        result = self.run(project, "hi")
+        assert (result.returncode, result.stdout.strip()) == (0, "Done")
+        assert "The model's answer was unusable" in result.stderr
+        assert len(server.requests(CHAT)) == 2
+        assert "Parsing failed" not in str(server.requests(CHAT)[1].body)
 
     def test_failure(self, server: FakeServer, project: Path) -> None:
         result = self.run(project, "hi")  # the server has no reply
