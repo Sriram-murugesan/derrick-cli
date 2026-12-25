@@ -338,7 +338,9 @@ Contents no longer needed are removed after a day.
 
 **Undoing** is done by `execution`, when an interface asks. It isn't a tool, so a model can't. It:
 
-1. finds the workspace's latest checkpoint that would change something, from any conversation;
+1. finds the workspace's latest checkpoint that would change something, from any conversation. One
+   that changed only caches (`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`), as running
+   the tests does, is passed over, so that undoing after "fix it and run the tests" undoes the fix;
 2. compares each file with how the operation left it. Any difference is a conflict;
 3. shows the user, who decides. Conflicts are left alone unless the user agrees to lose the later change;
 4. records the decision in the audit log. If that fails, it stops;

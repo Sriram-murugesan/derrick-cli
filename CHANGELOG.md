@@ -13,6 +13,8 @@ same version.
   model what was wrong. Through OpenRouter, the same mistake arrives as a plain HTTP 400, which
   Derrick took for a mistake in its own request: the task ended with "Upstream error from Groq:
   Parsing failed". It is now recognised and tried again, as it is from Groq itself.
+- `/undo` after a fix and a test run undid the test run instead of the fix. It now passes over a
+  change that only filled caches such as `__pycache__` and `.pytest_cache`.
 
 ## 1.0.0rc3 - 2026-12-23
 
