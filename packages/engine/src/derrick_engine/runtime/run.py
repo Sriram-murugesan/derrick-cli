@@ -32,6 +32,7 @@ from derrick_engine.contracts import (
     TaskCancelled,
     TaskCompleted,
     TaskFailed,
+    TaskPurpose,
     TaskStarted,
     TaskStatus,
     TextDelta,
@@ -66,6 +67,15 @@ INVALID_FEEDBACK = (
     "To call a tool, give its arguments as one valid JSON object that matches the tool's "
     "parameters, with nothing before or after it, and use only the tools you were given. "
     "Otherwise, answer in plain text."
+)
+
+# A planning model may write its plan as text, which isn't kept. It is reminded this many times.
+MAX_PLAN_REMINDERS = 1
+SUBMIT_PLAN = "submit_plan"
+PLAN_AS_TEXT = "the model wrote its plan as text instead of submitting it"
+PLAN_FEEDBACK = (
+    "Derrick note: a plan written as text isn't kept, and you haven't submitted one. Submit the "
+    f"plan by calling `{SUBMIT_PLAN}`, then tell the user about it in a few sentences."
 )
 
 
@@ -171,7 +181,8 @@ class TaskRun:
         model = self.task.model
         window = ContextWindow(await self._models.capabilities(model.provider, model.model), tools)
         limit = self.task.limits.max_iterations
-        mistakes = shrinks = 0
+        mistakes = shrinks = reminders = 0
+        submitted = False
         feedback: UserMessage | None = None
         for iteration in range(1, limit + 1):
             if await window.fit(system, self._conversation, self._summarize):
@@ -213,7 +224,20 @@ class TaskRun:
                     raise TaskStoppedError(
                         FailureReason.OUTPUT_LIMIT, "the model's answer was too long"
                     )
+                remind = reminders < MAX_PLAN_REMINDERS and iteration < limit
+                if remind and self._must_submit(submitted):
+                    reminders += 1
+                    feedback = UserMessage(content=PLAN_FEEDBACK)
+                    self.emit(
+                        ModelCallFailed,
+                        iteration=iteration,
+                        message=PLAN_AS_TEXT,
+                        will_retry=True,
+                        kind=ProviderErrorKind.INVALID_RESPONSE,
+                    )
+                    continue
                 return response.text
+            submitted = submitted or any(call.name == SUBMIT_PLAN for call in calls)
             if iteration == limit:
                 break  # the model would never see the results, so don't run the tools
             cut_off = response.finish_reason is FinishReason.LENGTH
@@ -223,6 +247,10 @@ class TaskRun:
         raise TaskStoppedError(
             FailureReason.ITERATION_LIMIT, f"stopped after {limit} calls to the model"
         )
+
+    def _must_submit(self, submitted: bool) -> bool:
+        """Whether a planning task is ending without ever having submitted a plan."""
+        return self.task.purpose is TaskPurpose.PLAN and not submitted
 
     async def _call_model(
         self,

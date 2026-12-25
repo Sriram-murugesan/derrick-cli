@@ -9,6 +9,15 @@ same version.
 
 ### Fixed
 
+- When a model's tool call couldn't be parsed, Groq says so, and Derrick tries again, telling the
+  model what was wrong. Through OpenRouter, the same mistake arrives as a plain HTTP 400, which
+  Derrick took for a mistake in its own request: the task ended with "Upstream error from Groq:
+  Parsing failed". It is now recognised and tried again, as it is from Groq itself.
+- `/undo` after a fix and a test run undid the test run instead of the fix. It now passes over a
+  change that only filled caches such as `__pycache__` and `.pytest_cache`.
+- `derrick plan` gave up with "no plan was kept" when the model wrote its plan as text instead of
+  submitting it, as Groq's `gpt-oss-20b` sometimes does. The model is now reminded once to submit
+  it.
 - A model whose free-tier limit on output per minute is smaller than one answer, such as Qwen on
   Groq, made Derrick wait and retry for about a minute, then say "Wait a little, then try again",
   which could never work. It now stops at once and says to choose another model. A 429 "Request

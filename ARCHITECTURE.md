@@ -112,7 +112,8 @@ It gets the planning instructions, and may only look: every tool that needs anyt
 1. The model calls `inspect_repository`, which returns a bounded summary of the project. Text from
    the project is quoted as data.
 2. It reads what it needs and proposes a plan with `submit_plan`, the only way to propose one. A
-   model that can't call tools can't plan.
+   model that can't call tools can't plan. A plan written as text isn't kept: if the model answers
+   in text without having called `submit_plan`, the runtime tells it so once, and it tries again.
 3. `submit_plan` looks at the project again, then checks the plan against what it finds, without a
    model. If there are problems, nothing is saved and the model is told all of them. After three
    such plans in a task, no more are accepted.
@@ -338,7 +339,9 @@ Contents no longer needed are removed after a day.
 
 **Undoing** is done by `execution`, when an interface asks. It isn't a tool, so a model can't. It:
 
-1. finds the workspace's latest checkpoint that would change something, from any conversation;
+1. finds the workspace's latest checkpoint that would change something, from any conversation. One
+   that changed only caches (`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`), as running
+   the tests does, is passed over, so that undoing after "fix it and run the tests" undoes the fix;
 2. compares each file with how the operation left it. Any difference is a conflict;
 3. shows the user, who decides. Conflicts are left alone unless the user agrees to lose the later change;
 4. records the decision in the audit log. If that fails, it stops;
@@ -403,6 +406,7 @@ Config can correct any of these for a model. Adapters turn every failure into a
 | Context too long | 413, a 429 "Request too large" (one request over a limit per minute), or a message saying so | The runtime shortens the conversation |
 | Timeout, unavailable | 408, 5xx, connection failures including TLS | Yes |
 | Invalid request or response | Other 4xx, unreadable responses, and a "Request too large" for a limit on output per minute, which says to choose another model | Responses: by the runtime |
+| Model mistake | Groq's `tool_use_failed` or `json_validate_failed`, also when OpenRouter passes them on as a 400, inside `metadata.raw` or only in Groq's message (`failed_generation`, "could not be parsed") | By the runtime, telling the model what was wrong |
 
 `TaskFailed` carries the kind, so interfaces can say what to do about it.
 
