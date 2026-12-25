@@ -183,6 +183,29 @@ class TestPlanning:
         assert "the plan is approved" in again.stdout
         assert statuses(private_home) == {plan_id: "approved"}
 
+    def test_approving_again_says_it_already_is(
+        self, server: FakeServer, project: Path, private_home: Path
+    ) -> None:
+        plan_id = plan(server, project, draft())
+        assert derrick_in(project, "approve", plan_id, "--yes").returncode == 0
+        again = derrick_in(project, "approve", plan_id, "--yes")
+        assert again.returncode == 0, again.stdout
+        assert f"Plan {plan_id} is already approved." in again.stdout
+        assert f"To carry it out: derrick plans run {plan_id}" in again.stdout
+        assert "cannot go from" not in again.stdout
+        assert statuses(private_home) == {plan_id: "approved"}
+
+    def test_rejecting_again_says_it_already_is(
+        self, server: FakeServer, project: Path, private_home: Path
+    ) -> None:
+        plan_id = plan(server, project, draft())
+        assert derrick_in(project, "reject", plan_id, "--yes").returncode == 0
+        again = derrick_in(project, "reject", plan_id, "--yes")
+        assert (again.returncode, again.stdout.strip()) == (
+            0,
+            f"Plan {plan_id} is already rejected.",
+        )
+
     def test_reject(self, server: FakeServer, project: Path, private_home: Path) -> None:
         plan_id = plan(server, project, draft())
         result = derrick_in(project, "reject", plan_id, "--yes")
@@ -559,6 +582,53 @@ class TestCarryingOut:
         shown = flat(derrick_in(project, "plans", "show", plan_id).stdout)
         assert "blocked, undone" in shown
         assert "its changes were undone" in shown
+
+    def test_a_command_points_to_the_steps_undo(
+        self, server: FakeServer, project: Path, derrick: Start
+    ) -> None:
+        """Chat's /undo can't undo a step, so the warning doesn't offer it."""
+        plan_id = self.approved(server, project)
+        server.reply(
+            CHAT,
+            calls("run_command", command="pwd"),
+            calls("finish_step", outcome="done", summary="Done."),
+            says("Done."),
+        )
+        program = derrick("plans", "run", plan_id)
+        program.expect("Start carrying out the plan with this step?")
+        program.type("y")
+        program.expect("Undoing the step in derrick plans run can put files back")
+        program.expect("again in this step")
+        program.expect("Esc to stop")
+        program.type("y")
+        program.expect("What now?")
+        program.type("l")
+        assert program.exit_code() == 0
+        assert "/undo" not in program.output
+
+    def test_saying_its_done_shows_it_before_the_next_step(
+        self, server: FakeServer, project: Path, private_home: Path, derrick: Start
+    ) -> None:
+        plan_id = plan(server, project, draft(steps=[step(), step("s2", depends_on=["s1"])]))
+        assert derrick_in(project, "approve", plan_id, "--yes").returncode == 0
+        server.reply(
+            CHAT,
+            calls("finish_step", outcome="done", summary="Done."),
+            says("Done."),
+        )
+        program = derrick("plans", "run", plan_id)
+        program.expect("Start carrying out the plan with this step?")
+        program.type("y")
+        program.expect("Status: verifying")
+        program.expect("What now?")
+        program.type("c")
+        program.expect("Step s1 is done.")
+        program.expect("[s1]")  # the progress, shown again, with the step done
+        program.expect("done")
+        program.expect("Step s2:")
+        program.expect("Carry it out?")
+        program.type("l")
+        assert program.exit_code() == 0
 
     def test_leaving_before_the_first_step(
         self, server: FakeServer, project: Path, private_home: Path, derrick: Start

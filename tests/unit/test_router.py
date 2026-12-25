@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
 
@@ -16,7 +17,7 @@ from derrick_engine.contracts import (
     ToolDefinition,
     UserMessage,
 )
-from derrick_engine.providers import ModelRouter
+from derrick_engine.providers import ModelRouter, RetryWait
 from derrick_engine.providers.errors import clean, parse_retry_after, status_error
 
 pytestmark = pytest.mark.anyio
@@ -71,7 +72,12 @@ class Harness:
         self.delays: list[float] = []
         self.router = ModelRouter(
             [self.provider],
-            retry=RetrySettings(max_attempts=3, base_delay_seconds=1, max_delay_seconds=10),
+            retry=RetrySettings(
+                max_attempts=3,
+                base_delay_seconds=1,
+                max_delay_seconds=10,
+                max_rate_limit_wait_seconds=20,
+            ),
             overrides={"fake": {"m": override}} if override else None,
             sleep=self._sleep,
         )
@@ -81,6 +87,13 @@ class Harness:
 
     async def run(self, request: ModelRequest = REQUEST) -> list[ModelStreamItem]:
         return [item async for item in self.router.stream("fake", request)]
+
+    async def run_watching(self) -> list[RetryWait]:
+        waits: list[RetryWait] = []
+        async with aclosing(self.router.stream("fake", REQUEST, on_wait=waits.append)) as items:
+            async for _ in items:
+                pass
+        return waits
 
 
 class TestRetries:
@@ -128,6 +141,45 @@ class TestRetries:
                 await harness.run()
         assert harness.provider.calls == attempts
 
+    async def test_a_rate_limit_that_says_when_it_ends_doesnt_use_up_attempts(self) -> None:
+        """Planning on Groq's free tier hit its limit per minute more often than there were
+        attempts, and gave up, though waiting would have worked."""
+        minute = ProviderError(ProviderErrorKind.RATE_LIMITED, "slow", retry_after_seconds=4)
+        harness = Harness(*[[minute]] * 4, [DONE])
+        assert await harness.run() == [DONE]
+        assert harness.delays == [4, 4, 4, 4]
+        assert harness.provider.calls == 5
+
+    async def test_waiting_for_rate_limits_is_limited_in_total(self) -> None:
+        minute = ProviderError(ProviderErrorKind.RATE_LIMITED, "slow", retry_after_seconds=8)
+        harness = Harness(*[[minute]] * 3, [DONE])
+        with pytest.raises(ProviderError, match="slow"):
+            await harness.run()
+        # 8 + 8 is within the 20 seconds allowed; another 8 isn't.
+        assert harness.delays == [8, 8]
+        assert harness.provider.calls == 3
+
+    async def test_a_rate_limit_wait_is_never_too_short(self) -> None:
+        """So that "try again in 0s" can't become a tight loop of requests."""
+        now = ProviderError(ProviderErrorKind.RATE_LIMITED, "slow", retry_after_seconds=0)
+        harness = Harness([now], [now], [DONE])
+        await harness.run()
+        assert harness.delays == [1, 1]
+
+    async def test_other_failures_still_use_up_attempts_between_rate_limits(self) -> None:
+        minute = ProviderError(ProviderErrorKind.RATE_LIMITED, "slow", retry_after_seconds=1)
+        harness = Harness([UNAVAILABLE], [minute], [UNAVAILABLE], [minute], [UNAVAILABLE], [DONE])
+        with pytest.raises(ProviderError, match="down"):
+            await harness.run()
+        assert harness.provider.calls == 5
+
+    async def test_a_rate_limit_without_a_wait_uses_up_attempts(self) -> None:
+        unknown = ProviderError(ProviderErrorKind.RATE_LIMITED, "slow")
+        harness = Harness(*[[unknown]] * 3, [DONE])
+        with pytest.raises(ProviderError, match="slow"):
+            await harness.run()
+        assert harness.provider.calls == 3
+
     async def test_rate_limits_need_more_patience(self) -> None:
         harness = Harness([ProviderError(ProviderErrorKind.RATE_LIMITED, "slow")], [DONE])
         await harness.run()
@@ -136,6 +188,54 @@ class TestRetries:
     async def test_bugs_are_not_hidden(self) -> None:
         with pytest.raises(ZeroDivisionError):
             await Harness([ZeroDivisionError()], [DONE]).run()
+
+
+class TestWaitsAreReported:
+    """So the user isn't left wondering why nothing happens, and the log says why."""
+
+    async def test_each_wait_is_reported_before_it(self) -> None:
+        slow = ProviderError(ProviderErrorKind.RATE_LIMITED, "slow", retry_after_seconds=7)
+        harness = Harness([slow], [UNAVAILABLE], [DONE])
+        waits = await harness.run_watching()
+        # The rate limit's wait didn't use up an attempt, so the failure after it is the first.
+        assert [(w.seconds, w.attempt, w.max_attempts, w.error) for w in waits] == [
+            (7, 2, 3, slow),
+            (harness.delays[1], 2, 3, UNAVAILABLE),
+        ]
+
+    async def test_nothing_is_reported_without_a_wait(self) -> None:
+        harness = Harness([ProviderError(ProviderErrorKind.AUTHENTICATION, "bad key")])
+        waits: list[RetryWait] = []
+        with pytest.raises(ProviderError):
+            async for _ in harness.router.stream("fake", REQUEST, on_wait=waits.append):
+                pass
+        assert waits == []
+
+    async def test_each_retry_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        slow = ProviderError(ProviderErrorKind.RATE_LIMITED, "fake: slow", retry_after_seconds=7)
+        with caplog.at_level(logging.WARNING, logger="derrick_engine.providers.router"):
+            await Harness([slow], [DONE]).run()
+        (record,) = caplog.records
+        assert record.getMessage() == (
+            "fake: slow (rate_limited); waiting 7.0s for the rate limit, 7s of at most 20s"
+        )
+
+    async def test_other_retries_are_logged_with_the_attempt(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger="derrick_engine.providers.router"):
+            await Harness([UNAVAILABLE], [DONE]).run()
+        (record,) = caplog.records
+        assert record.getMessage().startswith("down (unavailable); trying again in ")
+        assert record.getMessage().endswith(", attempt 2 of 3")
+
+    async def test_the_last_failure_is_not_logged_as_a_retry(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        logged = caplog.at_level(logging.WARNING, logger="derrick_engine.providers.router")
+        with logged, pytest.raises(ProviderError):
+            await Harness(*[[UNAVAILABLE]] * 3).run()
+        assert len(caplog.records) == 2
 
 
 class TestStream:
@@ -207,6 +307,38 @@ class TestErrors:
         assert clean("bad key sk-1!\n\x1b[31mred", "sk-1") == "bad key [redacted]! [31mred"
         assert len(clean("x" * 5000)) == 301
         assert clean({"not": "text"}) == ""
+
+    @pytest.mark.parametrize(
+        ("detail", "shown"),
+        [
+            (
+                "Rate limit reached for model `openai/gpt-oss-20b` in organization "
+                "`org_9fake0000example0000000zz` service tier `on_demand`",
+                "in organization `org_[id]` service tier",
+            ),
+            ("You exceeded your quota in org-a1B2c3D4e5F6g7H8i9J0k1L2", "in org-[id]"),
+            ("project proj_Ab12Cd34Ef56Gh78 is over budget", "project proj_[id] is"),
+            ("user-x9Y8w7V6u5T4 has no access", "user-[id] has"),
+            ("contact owner@example.com to raise it", "contact [email] to"),
+        ],
+    )
+    async def test_account_identifiers_are_removed(self, detail: str, shown: str) -> None:
+        for text in (clean(detail), str(status_error("groq", 429, detail))):
+            assert shown in text
+        assert "9fake0000example0000000zz" not in str(status_error("groq", 429, detail))
+
+    async def test_ordinary_words_are_kept(self) -> None:
+        detail = "user_message is too long for organization settings; see project-docs"
+        assert clean(detail) == detail
+
+    async def test_identifiers_dont_change_what_kind_of_error_it_is(self) -> None:
+        detail = (
+            "Rate limit reached for model `m` in organization `org_9fake0000example0000000zz` "
+            "on tokens per minute (TPM): Limit 8000. Please try again in 17.0025s."
+        )
+        error = status_error("groq", 429, detail)
+        assert error.kind is ProviderErrorKind.RATE_LIMITED
+        assert error.retry_after_seconds == pytest.approx(17.0025)
 
     async def test_rejected_key_detail_is_dropped(self) -> None:
         assert str(status_error("p", 401, "Incorrect key sk-...abc")) == "p: HTTP 401"
@@ -316,8 +448,18 @@ class TestRateLimitOrQuota:
     def test_wait_from_the_message(self, detail: str, seconds: float | None) -> None:
         assert status_error("groq", 429, detail).retry_after_seconds == pytest.approx(seconds)
 
-    def test_header_is_preferred_to_the_message(self) -> None:
-        assert status_error("groq", 429, GROQ_TPM, retry_after="7").retry_after_seconds == 7
+    @pytest.mark.parametrize(("header", "seconds"), [("7", 7), ("4", 4.3725), (None, 4.3725)])
+    def test_the_longer_of_the_header_and_the_message_is_used(
+        self, header: str | None, seconds: float
+    ) -> None:
+        """A header in whole seconds can end before the limit does."""
+        wait = status_error("groq", 429, GROQ_TPM, retry_after=header).retry_after_seconds
+        assert wait == pytest.approx(seconds)
+
+    async def test_groq_minute_limit_hit_again_and_again_is_waited_out(self) -> None:
+        harness = Harness(*[[status_error("groq", 429, GROQ_TPM)]] * 4, [DONE])
+        assert await harness.run() == [DONE]
+        assert harness.delays == [pytest.approx(4.3725)] * 4
 
     def test_wait_in_a_used_up_message_is_ignored(self) -> None:
         """Tomorrow is too long to wait, and retrying wouldn't help."""

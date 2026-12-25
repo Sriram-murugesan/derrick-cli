@@ -23,6 +23,9 @@
    | Fedora | `sudo dnf install bubblewrap` |
    | Arch | `sudo pacman -S bubblewrap` |
 
+   On Ubuntu 24.04 and later, AppArmor blocks bubblewrap until you allow it: if `derrick doctor`
+   says so, add the profile shown in [platforms](platforms.md#linux).
+
 2. Install uv, if you don't have it, as its
    [documentation](https://docs.astral.sh/uv/getting-started/installation/) describes.
 

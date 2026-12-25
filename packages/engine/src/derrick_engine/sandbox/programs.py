@@ -68,5 +68,28 @@ def find_programs(extra: Iterable[Path] = ()) -> Programs:
     return Programs(tuple(shared), tuple(searched))
 
 
+PROJECT_ENVIRONMENT = ".venv"
+"""Where a project keeps its own Python environment, as uv, venv and Poetry make it."""
+
+
+def project_environment(root: Path) -> Path | None:
+    """The programs of the project's own Python environment, `.venv/bin`, if it has one.
+
+    Neither folder may be a link, so they can't lead outside the project. Its programs are the
+    project's, as untrusted as the rest of it: they are only for the model's own commands, never
+    for anything Derrick runs to look at the project, such as Git.
+    """
+    folder = root / PROJECT_ENVIRONMENT
+    programs = folder / "bin"
+    try:
+        if folder.is_symlink() or programs.is_symlink() or not programs.is_dir():
+            return None
+        if not programs.resolve().is_relative_to(root.resolve()):
+            return None
+    except OSError:
+        return None
+    return programs
+
+
 def _version(path: Path) -> list[int]:
     return [int(number) for number in re.findall(r"\d+", str(path))]

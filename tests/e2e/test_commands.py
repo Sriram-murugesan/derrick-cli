@@ -235,6 +235,19 @@ class TestAuth:
             for key in ("old-key-321", "chain-key-654", "env-key-987"):
                 assert key not in output.stdout + output.stderr
 
+    @pytest.mark.usefixtures("old_file")
+    def test_the_plain_text_file_is_mentioned_once_a_day(
+        self, server: FakeServer, project: Path
+    ) -> None:
+        """Every command used to say so, which made it easy to stop reading. Doctor always does."""
+        notice = "Your API keys are in a plain-text file"
+        server.reply(CHAT, says("One"), says("Two"))
+        first, second = (run("run", "-w", str(project), "hi") for _ in range(2))
+        assert notice in first.stderr
+        assert notice not in second.stderr
+        assert second.stdout.strip() == "Two"
+        assert notice in " ".join(run("doctor").stdout.split())
+
     def test_migrate(self, settings: Path, old_file: Path) -> None:
         result = run("auth", "migrate")
         assert "GROQ_API_KEY" in result.stdout
@@ -509,7 +522,48 @@ class TestRun:
         result = self.run(project, "hi")
         assert (result.returncode, result.stdout.strip()) == (0, "Done")
         assert "used up" not in result.stderr
+        assert "Waiting 1s for the provider's rate limit…" in result.stderr
         assert len(server.requests(CHAT)) == 2
+
+    def test_an_unusable_answer_is_explained_and_tried_again(
+        self, server: FakeServer, project: Path
+    ) -> None:
+        """Groq says when a model's tool call wasn't valid JSON. The model is told, too."""
+        error = {
+            "message": "Failed to parse tool call arguments as JSON",
+            "code": "tool_use_failed",
+        }
+        server.reply(CHAT, Reply(to_json({"error": error}), status=400), says("Done"))
+        result = self.run(project, "hi")
+        assert (result.returncode, result.stdout.strip()) == (0, "Done")
+        assert (
+            "The model's answer was unusable: fake: Failed to parse tool call arguments as JSON. "
+            "Trying again…"
+        ) in " ".join(result.stderr.split())
+        first, second = (str(request.body) for request in server.requests(CHAT))
+        assert "Derrick note" not in first
+        assert "wasn't a valid tool call" in second
+        assert "Failed to parse" not in second
+
+    def test_a_mistake_passed_on_by_openrouter_is_tried_again(
+        self, server: FakeServer, project: Path
+    ) -> None:
+        """OpenRouter sends Groq's "could not be parsed" as a plain 400, which ended the task."""
+        error = {
+            "code": 400,
+            "message": (
+                "Upstream error from Groq: Parsing failed. The model generated output that "
+                "could not be parsed. Please adjust your prompt. See 'failed_generation' for more "
+                "details."
+            ),
+            "metadata": {"provider_name": "Groq"},
+        }
+        server.reply(CHAT, Reply(to_json({"error": error}), status=400), says("Done"))
+        result = self.run(project, "hi")
+        assert (result.returncode, result.stdout.strip()) == (0, "Done")
+        assert "The model's answer was unusable" in result.stderr
+        assert len(server.requests(CHAT)) == 2
+        assert "Parsing failed" not in str(server.requests(CHAT)[1].body)
 
     def test_failure(self, server: FakeServer, project: Path) -> None:
         result = self.run(project, "hi")  # the server has no reply

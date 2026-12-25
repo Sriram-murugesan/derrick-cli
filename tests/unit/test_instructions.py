@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 import pytest
+from derrick_engine.contracts import TaskPurpose
 from derrick_engine.instructions import (
     InstructionError,
     load_system_message,
@@ -99,3 +100,13 @@ def test_unreadable_file_is_an_error(user: Path) -> None:
 def test_memories(user: Path) -> None:
     content = load_system_message(user_directory=user, memories=["use tabs", "be nice"]).content
     assert content.endswith("asked you to remember\n\n- use tabs\n- be nice")
+
+
+def test_planning_says_approving_changes_nothing(user: Path) -> None:
+    """Otherwise a model tells the user approving applies the changes, next to Derrick saying
+    it doesn't."""
+    text = load_system_message(
+        None, is_approved=lambda text: True, user_directory=user, purpose=TaskPurpose.PLAN
+    ).content
+    assert "Approving a plan changes nothing and runs nothing" in text
+    assert "Never say that approving it will apply the changes" in text

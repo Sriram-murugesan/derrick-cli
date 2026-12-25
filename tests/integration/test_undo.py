@@ -322,6 +322,28 @@ class TestCommands:
         await terminal.command("cat a; touch a")
         assert (await terminal.preview()).tool == "write_file"
 
+    async def test_one_that_only_filled_caches_is_passed_over(self, terminal: Derrick) -> None:
+        # As when a fix is followed by running the tests: undo should reach the fix.
+        (terminal.workspace / "src").mkdir()
+        await terminal.write("src/a.py", "fixed")
+        await terminal.command(
+            "mkdir -p src/__pycache__ .pytest_cache/v/cache .mypy_cache .ruff_cache && "
+            "touch src/__pycache__/a.pyc .pytest_cache/v/cache/lastfailed "
+            ".mypy_cache/x .ruff_cache/x"
+        )
+        plan = await terminal.preview()
+        assert (plan.tool, actions(plan)) == ("write_file", {"src/a.py": REMOVE})
+        await terminal.undo.apply(plan, overwrite=False)
+        assert not (terminal.workspace / "src/a.py").exists()
+        assert (terminal.workspace / "src/__pycache__/a.pyc").exists()
+
+    async def test_one_that_also_changed_other_files_is_not(self, terminal: Derrick) -> None:
+        await terminal.write("a", "x")
+        await terminal.command("mkdir __pycache__ && touch __pycache__/a.pyc && echo y > a")
+        plan = await terminal.preview()
+        assert plan.tool == "run_command"
+        assert actions(plan) == {"__pycache__": REMOVE, "__pycache__/a.pyc": REMOVE, "a": RESTORE}
+
     async def test_failing_one_can_be_undone(self, terminal: Derrick) -> None:
         (terminal.workspace / "a").write_text("x")
         result = await terminal.call("run_command", command="rm a; exit 3")

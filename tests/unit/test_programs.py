@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from derrick_engine.sandbox.programs import find_programs
+import pytest
+from derrick_engine.sandbox.programs import find_programs, project_environment
 
 
 def test_nothing_installed() -> None:
@@ -33,3 +34,29 @@ def test_private_directories_are_never_shared(private_home: Path) -> None:
     (private_home / ".config/derrick").mkdir(parents=True)
     unsafe = [Path("~"), Path("/"), Path("~/.config"), Path("~/.config/derrick"), Path("~/none")]
     assert find_programs(unsafe).shared == ()
+
+
+class TestProjectEnvironment:
+    def test_found(self, tmp_path: Path) -> None:
+        (tmp_path / ".venv/bin").mkdir(parents=True)
+        assert project_environment(tmp_path) == tmp_path / ".venv/bin"
+
+    def test_none(self, tmp_path: Path) -> None:
+        assert project_environment(tmp_path) is None
+        (tmp_path / ".venv").mkdir()
+        assert project_environment(tmp_path) is None  # no bin
+        (tmp_path / ".venv/bin").write_text("")
+        assert project_environment(tmp_path) is None  # not a folder
+
+    @pytest.mark.parametrize("linked", [".venv", ".venv/bin"])
+    def test_never_through_a_link(self, tmp_path: Path, linked: str) -> None:
+        # A link could lead anywhere, such as a folder of the user's own programs.
+        project, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
+        (elsewhere / "bin").mkdir(parents=True)
+        project.mkdir()
+        if linked == ".venv":
+            (project / ".venv").symlink_to(elsewhere)
+        else:
+            (project / ".venv").mkdir()
+            (project / ".venv/bin").symlink_to(elsewhere / "bin")
+        assert project_environment(project) is None

@@ -18,6 +18,7 @@ from derrick_engine.contracts import (
     FinishReason,
     ModelCallCompleted,
     ModelCallFailed,
+    ModelCallWaiting,
     ModelRequest,
     ModelResponse,
     ModelTextDelta,
@@ -31,6 +32,7 @@ from derrick_engine.contracts import (
     TaskCancelled,
     TaskCompleted,
     TaskFailed,
+    TaskPurpose,
     TaskStarted,
     TaskStatus,
     TextDelta,
@@ -46,13 +48,35 @@ from derrick_engine.contracts import (
 )
 from derrick_engine.instructions import load_summary_instructions, load_system_message
 from derrick_engine.memory import MemoryStore
-from derrick_engine.providers import ModelRouter
+from derrick_engine.providers import ModelRouter, RetryWait
 from derrick_engine.sandbox import remove_secrets
 
 # How many times in a row to try again when a model produces something unusable.
 MAX_MODEL_MISTAKES = 2
 # How many times in a row to try with less, when a model says it was sent too much.
 MAX_SHRINKS = 3
+
+EMPTY_RESPONSE = "the model gave an empty response"
+# Said to the model after an answer that couldn't be used, so the next try isn't the same.
+# Derrick's own words: the provider's message is untrusted, so it is never passed on.
+EMPTY_FEEDBACK = (
+    "Derrick note: your last answer was empty. Either call one of the tools or answer in text."
+)
+INVALID_FEEDBACK = (
+    "Derrick note: your last answer couldn't be used, because it wasn't a valid tool call. "
+    "To call a tool, give its arguments as one valid JSON object that matches the tool's "
+    "parameters, with nothing before or after it, and use only the tools you were given. "
+    "Otherwise, answer in plain text."
+)
+
+# A planning model may write its plan as text, which isn't kept. It is reminded this many times.
+MAX_PLAN_REMINDERS = 1
+SUBMIT_PLAN = "submit_plan"
+PLAN_AS_TEXT = "the model wrote its plan as text instead of submitting it"
+PLAN_FEEDBACK = (
+    "Derrick note: a plan written as text isn't kept, and you haven't submitted one. Submit the "
+    f"plan by calling `{SUBMIT_PLAN}`, then tell the user about it in a few sentences."
+)
 
 
 class TaskStoppedError(Exception):
@@ -157,28 +181,38 @@ class TaskRun:
         model = self.task.model
         window = ContextWindow(await self._models.capabilities(model.provider, model.model), tools)
         limit = self.task.limits.max_iterations
-        mistakes = shrinks = 0
+        mistakes = shrinks = reminders = 0
+        submitted = False
+        feedback: UserMessage | None = None
         for iteration in range(1, limit + 1):
             if await window.fit(system, self._conversation, self._summarize):
                 self.emit(ContextShortened)
             try:
-                response = await self._call_model(iteration, system, tools, window)
+                response = await self._call_model(iteration, system, tools, window, feedback)
             except ProviderError as error:
                 will_retry = False
                 if error.kind is ProviderErrorKind.INVALID_RESPONSE:
                     mistakes += 1
                     will_retry = mistakes <= MAX_MODEL_MISTAKES and iteration < limit
+                    feedback = UserMessage(
+                        content=EMPTY_FEEDBACK if str(error) == EMPTY_RESPONSE else INVALID_FEEDBACK
+                    )
                 elif error.kind is ProviderErrorKind.CONTEXT_TOO_LONG:
                     shrinks += 1
                     will_retry = shrinks <= MAX_SHRINKS and iteration < limit
                     window.shrink()
                 self.emit(
-                    ModelCallFailed, iteration=iteration, message=str(error), will_retry=will_retry
+                    ModelCallFailed,
+                    iteration=iteration,
+                    message=str(error),
+                    will_retry=will_retry,
+                    kind=error.kind,
                 )
                 if not will_retry:
                     raise
                 continue
             mistakes = shrinks = 0
+            feedback = None
 
             calls = self._conversation.add_response(response)
             if response.finish_reason is FinishReason.CONTENT_FILTER:
@@ -190,7 +224,20 @@ class TaskRun:
                     raise TaskStoppedError(
                         FailureReason.OUTPUT_LIMIT, "the model's answer was too long"
                     )
+                remind = reminders < MAX_PLAN_REMINDERS and iteration < limit
+                if remind and self._must_submit(submitted):
+                    reminders += 1
+                    feedback = UserMessage(content=PLAN_FEEDBACK)
+                    self.emit(
+                        ModelCallFailed,
+                        iteration=iteration,
+                        message=PLAN_AS_TEXT,
+                        will_retry=True,
+                        kind=ProviderErrorKind.INVALID_RESPONSE,
+                    )
+                    continue
                 return response.text
+            submitted = submitted or any(call.name == SUBMIT_PLAN for call in calls)
             if iteration == limit:
                 break  # the model would never see the results, so don't run the tools
             cut_off = response.finish_reason is FinishReason.LENGTH
@@ -201,21 +248,43 @@ class TaskRun:
             FailureReason.ITERATION_LIMIT, f"stopped after {limit} calls to the model"
         )
 
+    def _must_submit(self, submitted: bool) -> bool:
+        """Whether a planning task is ending without ever having submitted a plan."""
+        return self.task.purpose is TaskPurpose.PLAN and not submitted
+
     async def _call_model(
         self,
         iteration: int,
         system: SystemMessage,
         tools: Sequence[ToolDefinition],
         window: ContextWindow,
+        feedback: UserMessage | None = None,
     ) -> ModelResponse:
+        """Call the model once, retrying only what the router does.
+
+        `feedback` is sent after the conversation but never added to it: it is only about
+        the answer that couldn't be used, which isn't in the conversation either.
+        """
         request = ModelRequest(
             model=self.task.model.model,
-            messages=(system, *self._conversation.visible),
+            messages=(system, *self._conversation.visible, *([feedback] if feedback else [])),
             tools=tuple(tools),
         )
         window.prepare(request.messages)
         response: ModelResponse | None = None
-        async with aclosing(self._models.stream(self.task.model.provider, request)) as items:
+
+        def waiting(wait: RetryWait) -> None:
+            self.emit(
+                ModelCallWaiting,
+                iteration=iteration,
+                seconds=wait.seconds,
+                attempt=wait.attempt,
+                max_attempts=wait.max_attempts,
+                reason=wait.error.kind,
+            )
+
+        stream = self._models.stream(self.task.model.provider, request, on_wait=waiting)
+        async with aclosing(stream) as items:
             async for item in items:
                 if isinstance(item, ModelTextDelta):
                     self.emit(TextDelta, text=item.text)
@@ -226,9 +295,7 @@ class TaskRun:
         finished = response.finish_reason in (FinishReason.STOP, FinishReason.TOOL_CALLS)
         finished = finished or response.finish_reason is FinishReason.UNKNOWN
         if finished and not response.tool_calls and not response.text.strip():
-            raise ProviderError(
-                ProviderErrorKind.INVALID_RESPONSE, "the model gave an empty response"
-            )
+            raise ProviderError(ProviderErrorKind.INVALID_RESPONSE, EMPTY_RESPONSE)
         self.emit(ModelCallCompleted, iteration=iteration, usage=response.usage)
         # Before it's saved or shown as the answer. Streamed text can't be cleaned, as a
         # secret may be split between pieces, but the model is never shown a recognized one.

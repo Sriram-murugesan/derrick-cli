@@ -353,6 +353,21 @@ class TestEveryProvider:
             assert KEY not in "".join(traceback.format_exception(error))
         assert KEY not in caplog.text
 
+    async def test_account_identifiers_never_appear_in_errors_or_logs(
+        self, setup: Setup, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.DEBUG)
+        account = "org_9fake0000example0000000zz"
+        for reply in (
+            setup.dialect.error(429, f"Rate limit reached in organization `{account}`"),
+            setup.dialect.error(400, f"bad request for {account}"),
+            setup.dialect.mid_stream_error(f"failed for {account}"),
+        ):
+            setup.reply(reply)
+            error = await setup.fail()
+            assert account not in "".join(traceback.format_exception(error))
+        assert account not in caplog.text
+
 
 class TestHostedProviders:
     async def test_only_our_key_is_sent(self, groq: Setup, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -383,6 +398,46 @@ class TestHostedProviders:
         body = {"error": {"message": "Failed to generate", "code": code}}
         groq.reply(Reply(to_json(body), status=400))
         assert (await groq.fail()).kind is K.INVALID_RESPONSE
+
+    # What OpenRouter sends when Groq, serving the model, can't use the model's output.
+    GROQ_VIA_OPENROUTER = (
+        "Upstream error from Groq: Parsing failed. The model generated output that could not be "
+        "parsed. Please adjust your prompt. See 'failed_generation' for more details."
+    )
+
+    @pytest.mark.parametrize(
+        ("message", "raw"),
+        [
+            (GROQ_VIA_OPENROUTER, None),
+            ("Provider returned error", '{"error": {"code": "tool_use_failed", "message": "x"}}'),
+            ("Provider returned error", {"error": {"code": "json_validate_failed"}}),
+            ("Provider returned error", "Failed to parse tool call arguments as JSON"),
+        ],
+    )
+    async def test_model_mistakes_passed_on_by_openrouter_are_not_blamed_on_the_request(
+        self, openrouter: Setup, message: str, raw: object
+    ) -> None:
+        """OpenRouter passes Groq's model mistakes on as a plain 400, so they weren't retried."""
+        metadata = {"provider_name": "Groq"} | ({"raw": raw} if raw is not None else {})
+        body = {"error": {"code": 400, "message": message, "metadata": metadata}}
+        openrouter.reply(Reply(to_json(body), status=400))
+        assert (await openrouter.fail()).kind is K.INVALID_RESPONSE
+
+    @pytest.mark.parametrize(
+        ("status", "message", "kind"),
+        [
+            (400, "messages: field required", K.INVALID_REQUEST),
+            (400, "Provider returned error", K.INVALID_REQUEST),
+            (429, "Rate limited. See 'failed_generation'", K.RATE_LIMITED),
+            (401, "No auth credentials found. failed_generation", K.AUTHENTICATION),
+        ],
+    )
+    async def test_other_openrouter_errors_keep_their_kind(
+        self, openrouter: Setup, status: int, message: str, kind: K
+    ) -> None:
+        body = {"error": {"code": status, "message": message, "metadata": {"raw": "bad input"}}}
+        openrouter.reply(Reply(to_json(body), status=status))
+        assert (await openrouter.fail()).kind is kind
 
     @staticmethod
     def groq_limit(per: str, wait: str) -> Reply:

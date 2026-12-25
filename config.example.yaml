@@ -59,3 +59,4 @@ checkpoints:
 retry:
   max_attempts: 5
   max_delay_seconds: 60
+  max_rate_limit_wait_seconds: 300

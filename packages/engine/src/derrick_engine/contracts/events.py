@@ -60,7 +60,21 @@ class ModelCallFailed(_Event):
     type: Literal["model_call_failed"] = "model_call_failed"
     iteration: int = Field(ge=1)
     message: NonEmptyStr
+    """The provider's message, cleaned of secrets but otherwise untrusted."""
     will_retry: bool
+    kind: ProviderErrorKind | None = None
+
+
+class ModelCallWaiting(_Event):
+    """A model call failed in a way worth trying again, and Derrick is waiting to."""
+
+    type: Literal["model_call_waiting"] = "model_call_waiting"
+    iteration: int = Field(ge=1)
+    seconds: float = Field(ge=0)
+    attempt: int = Field(ge=2)
+    """The attempt about to be made."""
+    max_attempts: int = Field(ge=2)
+    reason: ProviderErrorKind
 
 
 class ContextShortened(_Event):
@@ -131,6 +145,7 @@ type AgentEvent = Annotated[
     | TextDelta
     | ModelCallCompleted
     | ModelCallFailed
+    | ModelCallWaiting
     | ContextShortened
     | ToolCallRequested
     | PermissionRequested

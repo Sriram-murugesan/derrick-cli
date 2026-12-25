@@ -112,7 +112,8 @@ It gets the planning instructions, and may only look: every tool that needs anyt
 1. The model calls `inspect_repository`, which returns a bounded summary of the project. Text from
    the project is quoted as data.
 2. It reads what it needs and proposes a plan with `submit_plan`, the only way to propose one. A
-   model that can't call tools can't plan.
+   model that can't call tools can't plan. A plan written as text isn't kept: if the model answers
+   in text without having called `submit_plan`, the runtime tells it so once, and it tries again.
 3. `submit_plan` looks at the project again, then checks the plan against what it finds, without a
    model. If there are problems, nothing is saved and the model is told all of them. After three
    such plans in a task, no more are accepted.
@@ -205,7 +206,7 @@ to use `derrick plans run`. Skipping it would undo something older underneath it
 
 | What happens | Result |
 |---|---|
-| The model's output is empty or unusable | Tried again, up to twice in a row |
+| The model's output is empty or unusable | Tried again, up to twice in a row, telling the model what was wrong |
 | A tool fails or is denied | The model is told, and carries on |
 | Tool calls were cut off by the output limit | Not run. The model is told to take smaller steps |
 | The last allowed model call asks for tools | Not run, because the model would never see the results |
@@ -338,7 +339,9 @@ Contents no longer needed are removed after a day.
 
 **Undoing** is done by `execution`, when an interface asks. It isn't a tool, so a model can't. It:
 
-1. finds the workspace's latest checkpoint that would change something, from any conversation;
+1. finds the workspace's latest checkpoint that would change something, from any conversation. One
+   that changed only caches (`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`), as running
+   the tests does, is passed over, so that undoing after "fix it and run the tests" undoes the fix;
 2. compares each file with how the operation left it. Any difference is a conflict;
 3. shows the user, who decides. Conflicts are left alone unless the user agrees to lose the later change;
 4. records the decision in the audit log. If that fails, it stops;
@@ -381,7 +384,8 @@ The router:
 1. finds the provider;
 2. checks that the model supports tools or structured output, if the request needs them, so
    that unsupported requests are never sent;
-3. streams the response, retrying temporary failures until the first item arrives.
+3. streams the response, retrying temporary failures until the first item arrives. Each wait is
+   logged, and the runtime sends `ModelCallWaiting` so the interface can say why nothing happens.
 
 | Provider | API | Where capabilities come from |
 |---|---|---|
@@ -397,11 +401,12 @@ Config can correct any of these for a model. Adapters turn every failure into a
 |---|---|---|
 | Authentication | 401, 403, no key | No |
 | Quota used up | 402, or 429 whose message mentions a daily limit, or quota, credits or billing outside a link, but no limit per minute or second | No |
-| Rate limited | Other 429s | Yes, as long as `Retry-After`, or the message's "try again in…", says, if that's within `max_delay_seconds`; otherwise waiting longer each time |
+| Rate limited | Other 429s | Yes. If `Retry-After` or the message's "try again in…" says how long, for the longer of the two, at least 1s, if that's within `max_delay_seconds`. Those waits don't use up attempts: one call may wait up to `max_rate_limit_wait_seconds` for them in all. Otherwise waiting longer each time |
 | Model not found | 404 or 400 whose message says the model doesn't exist | No |
 | Context too long | 413, or a message saying so | The runtime shortens the conversation |
 | Timeout, unavailable | 408, 5xx, connection failures including TLS | Yes |
 | Invalid request or response | Other 4xx, unreadable responses | Responses: by the runtime |
+| Model mistake | Groq's `tool_use_failed` or `json_validate_failed`, also when OpenRouter passes them on as a 400, inside `metadata.raw` or only in Groq's message (`failed_generation`, "could not be parsed") | By the runtime, telling the model what was wrong |
 
 `TaskFailed` carries the kind, so interfaces can say what to do about it.
 
@@ -476,6 +481,10 @@ command has no network, environment variables or sight of other processes, and e
 killed when it ends. From the home directory it sees only programs: well-known development tools, and
 directories listed in `sandbox.programs`.
 
+**The project's environment.** The model's commands, and only theirs, find the project's `.venv/bin`
+first on `PATH`, when neither folder is a link. Scripts Derrick runs to look at the project, such as
+Git's, never do: the project could put a fake `git` or `printf` there and change what Derrick sees.
+
 **Git.** Commands can't see `.git`, because its history can hold secrets that were removed long ago,
 or never committed at all. Git's own commands therefore don't work in them; the `git` tool does instead.
 `sandbox.share_git: true` in the config gives commands `.git` back.
@@ -514,6 +523,9 @@ session or an error message sees it:
 - long base64, such as the lines of a private key;
 - other random-looking tokens of 24 characters or more. Words, even run together as names in code, are
   left. On 5,000 files of code this caught about 80% of random tokens, and mistook 7 names for one.
+
+A provider's error message also loses the account, organization and project identifiers and email
+addresses providers put in them (`org_…`, `org-…`, `proj_…`, `user-…`), which identify the user.
 
 The same applies to what the user types, which is cleaned before it is saved or sent (the terminal
 says so), and to the model's answers before they are saved. The file tools refuse to write the

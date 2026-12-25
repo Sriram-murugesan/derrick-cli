@@ -59,8 +59,11 @@ def status_error(
         kind = ProviderErrorKind.QUOTA_EXHAUSTED
     elif status == HTTPStatus.TOO_MANY_REQUESTS:
         kind = ProviderErrorKind.RATE_LIMITED
-        if wait is None:
-            wait = _wait_in_message(text)
+        # A header in whole seconds can end before the limit does, while the message says to
+        # the millisecond. Waiting too little only costs another refused request and wait.
+        in_message = _wait_in_message(text)
+        if in_message is not None and (wait is None or in_message > wait):
+            wait = in_message
     elif status in (HTTPStatus.NOT_FOUND, HTTPStatus.BAD_REQUEST) and _NO_MODEL.search(text):
         kind = ProviderErrorKind.MODEL_NOT_FOUND
     elif status in (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.GATEWAY_TIMEOUT):
@@ -99,12 +102,25 @@ def _wait_in_message(text: str) -> float | None:
     return sum(float(number) * _SECONDS[unit.lower()] for number, unit in parts)
 
 
+# Account, organization and project identifiers that providers put in their messages, such as
+# Groq's "org_…" and OpenAI's "org-…", "proj_…" and "user-…". They identify the user, so they
+# are never shown or logged. Only with a digit, so that words such as "user_message" are kept.
+_IDENTIFIER = re.compile(
+    r"\b((?:org|organization|user|proj|project|acct|account|team|workspace|ws)[-_])"
+    r"(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{6,}\b",
+    re.IGNORECASE,
+)
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
 def clean(detail: object, secret: str | None = None) -> str:
-    """Make a provider's message safe to show: no API key, control characters or essays."""
+    """Make a provider's message safe to show: no API key, account identifiers or addresses,
+    control characters or essays."""
     if not isinstance(detail, str):
         return ""
     if secret:
         detail = detail.replace(secret, "[redacted]")
+    detail = _EMAIL.sub("[email]", _IDENTIFIER.sub(r"\1[id]", detail))
     text = "".join(c for c in " ".join(detail.split()) if c.isprintable())
     return text if len(text) <= _MAX_DETAIL else text[:_MAX_DETAIL] + "…"
 

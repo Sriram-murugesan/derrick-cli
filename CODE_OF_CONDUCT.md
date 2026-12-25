@@ -8,8 +8,13 @@ anywhere you represent the project.
 
 ## Reporting
 
-If someone's behavior concerns you, report it privately to the maintainers: **[contact to be
-decided before release]**. Reports are kept confidential.
+If someone's behavior concerns you, report it privately to the maintainer through GitHub's
+[private reporting form][report], starting the title with "Conduct:". Only the maintainer and you
+can see the report, and it is kept confidential. For content on GitHub itself, you can also use
+GitHub's own [Report content][abuse].
+
+[report]: https://github.com/Sriram-murugesan/derrick-cli/security/advisories/new
+[abuse]: https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam
 
 The maintainers will review each report, and may respond with anything from a warning to a permanent
 ban, as the Covenant's [enforcement

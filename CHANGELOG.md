@@ -7,6 +7,80 @@ same version.
 
 ## Unreleased
 
+### Fixed
+
+- When a model's tool call couldn't be parsed, Groq says so, and Derrick tries again, telling the
+  model what was wrong. Through OpenRouter, the same mistake arrives as a plain HTTP 400, which
+  Derrick took for a mistake in its own request: the task ended with "Upstream error from Groq:
+  Parsing failed". It is now recognised and tried again, as it is from Groq itself.
+- `/undo` after a fix and a test run undid the test run instead of the fix. It now passes over a
+  change that only filled caches such as `__pycache__` and `.pytest_cache`.
+- `derrick plan` gave up with "no plan was kept" when the model wrote its plan as text instead of
+  submitting it, as Groq's `gpt-oss-20b` sometimes does. The model is now reminded once to submit
+  it.
+
+## 1.0.0rc3 - 2026-12-24
+
+The third release candidate. It fixes what the first runs of plans with real models found: planning
+on Groq's free tier, the sandbox being blocked on Ubuntu 24.04 and later, account identifiers in
+provider errors, and how plans and commands explain themselves.
+
+### Changed
+
+- Commands find the project's own Python environment, `.venv`, first on `PATH`. Nothing Derrick runs
+  itself, such as Git, does.
+- A plan step is told where the project is, that commands have no network, and whether the project
+  has a `.venv`. If 5 commands in a row fail, the attempt is stopped and counts as failed.
+- When a model's answer can't be used, such as a tool call whose arguments aren't valid JSON, the
+  model is told what was wrong when Derrick tries again, in Derrick's own words. The provider's
+  message is never passed on to it.
+- While Derrick waits to try a provider again, it says so: "Waiting 12s for the provider's rate
+  limit". Each retry is also logged.
+- The notice that API keys are in the old plain-text file is shown once a day, not by every command.
+  `derrick doctor` and `derrick setup` always show it.
+- The warning before a command is shorter and quieter, as it is shown for every command. While a
+  plan is carried out, it points to undoing the step in `derrick plans run`, not chat's `/undo`.
+- The model's closing words after making a plan, or a step, are shown as Markdown, cleaned as chat's
+  answers are.
+- The planning model is told that approving a plan changes and runs nothing, so it doesn't say
+  otherwise.
+
+### Fixed
+
+- Planning with Groq's free tier gave up after hitting its limit of tokens per minute 5 times,
+  though waiting would have worked. A rate limit that says when it ends no longer uses up attempts:
+  Derrick waits for it, up to 5 minutes in all for one call (`retry.max_rate_limit_wait_seconds`).
+  It waits for the longer of the provider's `Retry-After` header and its message's "try again
+  in…", and at least 1 second.
+- Approving a plan that is already approved, or rejecting one already rejected, said "a plan cannot
+  go from approved to approved" and failed. It now says it already is, and how to carry it out.
+- The planning model was told it had "1 more tries".
+- "The model's answer was unusable" now says why. When a conversation was too long for the model,
+  it no longer says the answer was unusable.
+- After you said a step was done, `derrick plans run` went straight on to the next step, leaving the
+  last step shown as "verifying". It now says the step is done and shows the plan's progress first.
+- A provider's error message showed the user's account or organization identifier, such as Groq's
+  `org_…` in a rate-limit message. Such identifiers, and email addresses, are now removed from what
+  is shown and logged, as the API key already was.
+- Where the system blocks the sandbox, such as on Ubuntu 24.04 and later without an AppArmor profile
+  for bubblewrap, `derrick plans run` said Git couldn't be used. It now says the sandbox can't be
+  used, points to `derrick doctor`, and refuses before asking anything. When Git can't be used for
+  another reason, such as taking too long, the reason is now given.
+
+### Known limitations
+
+- Plans have been tried with free models from Groq and OpenRouter. Small models may need a few tries
+  to propose a plan in the right form.
+- Steps are carried out one at a time, never in parallel, by one model.
+- Whether a step is done is your decision. Derrick shows what the step changed and what the model
+  says, but doesn't run the step's checks itself.
+- If a new commit is made in the project while a plan is being carried out, the rest of the plan is
+  refused, and a new plan is needed.
+- Undoing covers only the project's files. It can't undo anything a step did outside them, though
+  commands still run without network access.
+- The warning before a command is shown for every command, as Derrick doesn't guess what a command
+  does.
+
 ## 1.0.0rc2 - 2026-12-21
 
 The second release candidate. It adds plans: Derrick proposes a plan for a change, you approve it,

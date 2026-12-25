@@ -42,6 +42,8 @@ logger = logging.getLogger(__name__)
 _MAX_AUDITED = 50
 _CHANGED = "it has changed since"
 _INTERRUPTED = "an operation that changed it was interrupted, so it may hold others' changes"
+_CACHES = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
+"""Directories that tools fill by themselves, such as when running the tests."""
 
 type Guard = Callable[[str], Awaitable[str | None]]
 """Why the changes made in a session may not be undone one at a time, if so."""
@@ -77,7 +79,7 @@ class Undo:
                 for checkpoint in await self._checkpoints.undoable(workspace):
                     changes = await self._checkpoints.changes(checkpoint, workspace)
                     plan = await asyncio.to_thread(_plan, checkpoint, changes, workspace)
-                    if plan.files:
+                    if plan.files and not _only_caches(plan):
                         if self._guard and (why := await self._guard(checkpoint.session_id)):
                             # Skipping it would undo something older underneath it instead.
                             raise UndoError(why)
@@ -346,6 +348,14 @@ class Undo:
 
     def _restore(self, plan: UndoPlan, workspace: Workspace, overwrite: bool) -> UndoResult:
         return _Restoration(plan.files, workspace, self._checkpoints, overwrite).run()
+
+
+def _only_caches(plan: UndoPlan) -> bool:
+    """Whether an operation changed nothing but caches, as running the tests does.
+
+    Undoing it would bring back nothing anyone wrote, and hide what came before it.
+    """
+    return all(_CACHES.intersection(file.path.split("/")) for file in plan.files)
 
 
 def _step_files(combined: Sequence[Combined], workspace: Workspace) -> tuple[UndoFile, ...]:

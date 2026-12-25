@@ -551,6 +551,17 @@ class TestPrompt:
         assert "delete everything" not in prompt
         assert "finish_step" in prompt
 
+    def test_where_it_runs_is_said(self, tmp_path: Path) -> None:
+        (tmp_path / "app.py").write_text("")
+        plan = make_plan(tmp_path, data=draft(steps=[step("s1")]))
+        without = _prompt(plan, [], plan.draft.steps[0])
+        assert f"The project is at {plan.workspace}. Commands start there" in without
+        assert "without network access: nothing can be downloaded or installed" in without
+        assert "don't try to install it" in without
+        assert "It has no Python environment (.venv)" in without
+        with_one = _prompt(plan, [], plan.draft.steps[0], environment=True)
+        assert "Its Python environment, .venv, is first on PATH" in with_one
+
     def test_a_step_with_no_files(self, tmp_path: Path) -> None:
         (tmp_path / "app.py").write_text("")
         plan = make_plan(tmp_path, data=draft(steps=[step(files=[])]))

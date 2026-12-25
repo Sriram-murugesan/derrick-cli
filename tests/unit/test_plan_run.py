@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from derrick_cli import plan_run
+from derrick_cli import permission, plan_run
 from derrick_cli.plan_run import choose_undo, report_undo, run_plan, show_step
 from derrick_cli.plan_view import progress_table
 from derrick_cli.terminal import Terminal
@@ -25,16 +25,22 @@ from derrick_engine.checkpoints import (
 )
 from derrick_engine.contracts import (
     MAX_STEP_FAILURES,
+    ModelCallFailed,
+    ModelCallWaiting,
     ModelRef,
+    Permission,
     Plan,
     PlanStatus,
+    ProviderErrorKind,
     StepOutcome,
     StepReport,
     StepRun,
     StepStatus,
     StepUndone,
+    TaskCompleted,
+    ToolCall,
 )
-from derrick_engine.runs import Decision, Progress, StepUndo, UndoChoice
+from derrick_engine.runs import NO_SANDBOX, Decision, Progress, RunError, StepUndo, UndoChoice
 from rich.console import Console, RenderableType
 
 from tests.unit.test_plans import KEY, NOW, draft, make_plan, step
@@ -268,6 +274,10 @@ class FakeRuns:
     plan: Plan
     steps: list[StepRun]
     did: list[str] = field(default_factory=list)
+    blocked: str | None = None
+
+    def cant_run(self) -> str | None:
+        return self.blocked
 
     def _progress(self) -> Progress:
         return Progress(self.plan, list(self.steps))
@@ -339,6 +349,19 @@ class TestTheLoop:
         assert [q for q, _ in asked.questions] == ["Carry it out?", "What now?", "Carry it out?"]
         assert "To carry on: derrick plans run" in shown(terminal)
 
+    async def test_saying_its_done_is_confirmed_before_the_next_step(
+        self, terminal: Terminal, asked: Asked
+    ) -> None:
+        runs = FakeRuns(hostile_plan(), [run(), run(step_id="s2", position=1)])
+        asked.answers = ["y", "c", "l"]
+        await run_plan(engine_with(runs), terminal, runs.plan, MODEL)
+        text = shown(terminal)
+        assert "Step s1 is done." in text
+        after = text[text.index("Step s1 is done.") :]
+        # The progress is shown again, with the step done, before the next one is offered.
+        table = next(line for line in after.splitlines() if "[s1]" in line)
+        assert "done" in table and "verifying" not in table
+
     async def test_a_step_whose_dependency_was_skipped_cant_be_carried_out(
         self, terminal: Terminal, asked: Asked
     ) -> None:
@@ -381,6 +404,17 @@ class TestStarting:
         assert runs.did == []  # not even started: that can't be taken back
         assert "the plan hasn't been started" in shown(terminal)
 
+    @pytest.mark.parametrize("status", [PlanStatus.APPROVED, PlanStatus.IN_PROGRESS])
+    async def test_refused_before_asking_anything_if_it_cant_run(
+        self, terminal: Terminal, asked: Asked, status: PlanStatus
+    ) -> None:
+        plan = hostile_plan().model_copy(update={"status": status})
+        runs = FakeRuns(plan, [run(), run(step_id="s2", position=1)], blocked=NO_SANDBOX)
+        with pytest.raises(RunError, match="derrick doctor"):
+            await run_plan(engine_with(runs), terminal, runs.plan, MODEL)
+        assert asked.questions == []  # never offered to start what can't be carried out
+        assert runs.did == []
+
     async def test_saying_yes_starts_it_and_runs_the_first_step(
         self, terminal: Terminal, asked: Asked
     ) -> None:
@@ -392,3 +426,64 @@ class TestStarting:
             "Start carrying out the plan with this step?",
             "What now?",
         ]
+
+
+class TestWatching:
+    def test_why_an_answer_was_unusable_is_said(self, terminal: Terminal) -> None:
+        watch = plan_run._watcher(terminal)
+        message = f"groq: arguments weren't JSON {HOSTILE}"
+        watch(
+            ModelCallFailed(task_id="t", sequence=0, iteration=1, message=message, will_retry=True)
+        )
+        said = " ".join(shown(terminal).split())
+        assert "The model's answer was unusable: groq: arguments weren't JSON" in said
+        assert "\x1b" not in said
+        assert "Trying again…" in said
+
+    def test_waiting_for_a_rate_limit_is_said(self, terminal: Terminal) -> None:
+        watch = plan_run._watcher(terminal)
+        reason = ProviderErrorKind.RATE_LIMITED
+        fields = {"iteration": 1, "seconds": 12, "attempt": 3, "max_attempts": 5}
+        watch(ModelCallWaiting(task_id="t", sequence=0, reason=reason, **fields))
+        assert "Waiting 12s for the provider's rate limit…" in shown(terminal)
+
+    def test_the_steps_closing_words_are_rendered_markdown(self, terminal: Terminal) -> None:
+        watch = plan_run._watcher(terminal)
+        watch(TaskCompleted(task_id="t", sequence=0, text=f"Added **/health**. {HOSTILE}"))
+        said = shown(terminal)
+        assert "Added /health." in said
+        assert "**" not in said
+        assert "\x1b" not in said
+
+
+class TestCommandWarning:
+    """Chat's /undo can't undo a plan's step, so a step's commands point to the right undo."""
+
+    @pytest.fixture
+    def options(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        offered: list[str] = []
+
+        async def choose(question: str, choices: Sequence[tuple[str, str]]) -> str:
+            offered.extend(text for _, text in choices)
+            return "y"
+
+        monkeypatch.setattr(permission, "choose", choose)
+        return offered
+
+    @pytest.mark.parametrize(
+        ("in_plan", "undo", "scope"),
+        [
+            (True, "Undoing the step in derrick plans run can put files back", "in this step"),
+            (False, "/undo can put files back", "in this chat"),
+        ],
+    )
+    async def test_the_way_to_undo_fits_where_it_runs(
+        self, terminal: Terminal, options: list[str], in_plan: bool, undo: str, scope: str
+    ) -> None:
+        call = ToolCall(id="c", name="run_command", arguments_json='{"command": "pwd"}')
+        destroy = frozenset({Permission.FILESYSTEM_DESTROY})
+        await permission.ask_permission(terminal, call, Path("/w"), destroy, in_plan=in_plan)
+        said = " ".join(shown(terminal).split())
+        assert f"Commands can change or delete files. {undo}, but nothing else." in said
+        assert "/undo" not in said if in_plan else "derrick plans run" not in said
+        assert any(option.endswith(scope) for option in options)

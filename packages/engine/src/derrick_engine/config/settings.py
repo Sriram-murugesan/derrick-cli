@@ -46,6 +46,9 @@ class RetrySettings(Contract):
     base_delay_seconds: float = Field(default=0.5, ge=0)
     max_delay_seconds: float = Field(default=60, ge=0)
     """If a provider asks for a longer wait than this, the request fails instead."""
+    max_rate_limit_wait_seconds: float = Field(default=300, ge=0)
+    """How long one call may spend waiting for rate limits that say when they end, such as
+    a limit per minute. Those waits don't use up attempts."""
 
 
 class CapabilityOverrides(Contract):

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "derrick-cli"
-version = "1.0.0rc2"
+version = "1.0.0rc3"
 description = "Terminal interface for Derrick"
 readme = "README.md"
 license = "Apache-2.0"
@@ -24,7 +24,7 @@ classifiers = [
     "Topic :: Software Development",
 ]
 dependencies = [
-    "derrick-engine==1.0.0rc2",  # released together; see tests/e2e/test_package.py
+    "derrick-engine==1.0.0rc3",  # released together; see tests/e2e/test_package.py
     "prompt-toolkit>=3.0.50,<4",
     "rich>=14,<16",
     "typer>=0.26,<1",

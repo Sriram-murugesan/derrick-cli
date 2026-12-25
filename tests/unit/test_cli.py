@@ -1,7 +1,9 @@
 import ast
 import io
 import json
+import os
 import sys
+import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,7 +12,7 @@ from typing import Any, Literal, cast
 from unittest.mock import AsyncMock
 
 import pytest
-from derrick_cli import planning, start
+from derrick_cli import auth, main, planning, start
 from derrick_cli.logo import logo
 from derrick_cli.markdown import MarkdownStream, SafeMarkdown
 from derrick_cli.models import UsageError, parse_model
@@ -18,20 +20,24 @@ from derrick_cli.permission import _describe, summarize
 from derrick_cli.plan_view import plans_table, show_plan, summary
 from derrick_cli.start import unsupported
 from derrick_cli.terminal import Terminal
-from derrick_cli.text import clean
+from derrick_cli.text import clean, trying_again, waiting
 from derrick_engine.config import Config
 from derrick_engine.contracts import (
     AgentEvent,
     GitBaseline,
+    ModelCallFailed,
+    ModelCallWaiting,
     ModelRef,
     Plan,
     PlanStatus,
+    ProviderErrorKind,
     TaskCompleted,
     TaskPurpose,
     TaskStarted,
     ToolCall,
     ToolCallRequested,
 )
+from derrick_engine.storage import data_dir
 from rich.console import Console, RenderableType
 from rich.text import Text
 
@@ -84,6 +90,62 @@ def test_cli_contains_no_agent_logic() -> None:
 )
 def test_clean(text: str, shown: str) -> None:
     assert clean(text) == shown
+
+
+class TestTryingAgain:
+    @staticmethod
+    def failed(message: str, kind: ProviderErrorKind | None) -> ModelCallFailed:
+        return ModelCallFailed(
+            task_id="t", sequence=0, iteration=1, message=message, will_retry=True, kind=kind
+        )
+
+    @staticmethod
+    def waiting(seconds: float, reason: ProviderErrorKind) -> ModelCallWaiting:
+        return ModelCallWaiting(
+            task_id="t",
+            sequence=0,
+            iteration=1,
+            seconds=seconds,
+            attempt=2,
+            max_attempts=5,
+            reason=reason,
+        )
+
+    def test_the_reason_is_said(self) -> None:
+        event = self.failed("groq: tool call arguments were not valid JSON.", None)
+        assert trying_again(event) == (
+            "The model's answer was unusable: groq: tool call arguments were not valid JSON. "
+            "Trying again…"
+        )
+
+    def test_a_long_reason_is_cut_short(self) -> None:
+        said = trying_again(self.failed("x" * 1000, ProviderErrorKind.INVALID_RESPONSE))
+        assert len(said) < 300
+        assert "x…. Trying again…" in said
+
+    def test_too_much_isnt_called_unusable(self) -> None:
+        said = trying_again(self.failed("groq: too long", ProviderErrorKind.CONTEXT_TOO_LONG))
+        assert said == "That was too much for the model (groq: too long). Trying again with less…"
+
+    @pytest.mark.parametrize(
+        ("seconds", "reason", "said"),
+        [
+            (7.2, ProviderErrorKind.RATE_LIMITED, "Waiting 8s for the provider's rate limit…"),
+            (0.01, ProviderErrorKind.RATE_LIMITED, "Waiting 1s for the provider's rate limit…"),
+            (
+                3,
+                ProviderErrorKind.UNAVAILABLE,
+                "The provider didn't answer. Waiting 3s to try again (attempt 2/5)…",
+            ),
+        ],
+    )
+    def test_waiting_is_said(self, seconds: float, reason: ProviderErrorKind, said: str) -> None:
+        assert waiting(self.waiting(seconds, reason)) == said
+
+    def test_rate_limit_waits_dont_count_attempts(self) -> None:
+        """They don't use up attempts, so "attempt 7/5" would only mislead."""
+        event = self.waiting(5, ProviderErrorKind.RATE_LIMITED).model_copy(update={"attempt": 7})
+        assert "attempt" not in waiting(event)
 
 
 def test_model_names_can_contain_slashes() -> None:
@@ -364,3 +426,109 @@ class TestMakePlan:
         latest.assert_awaited_once_with("mine")
         (start,) = sent
         assert start.purpose is TaskPurpose.PLAN
+
+    @pytest.mark.anyio
+    async def test_the_closing_summary_is_rendered_markdown(self, tmp_path: Path) -> None:
+        sent: list[Any] = []
+
+        @contextmanager
+        def subscribe() -> Iterator[AsyncIterator[AgentEvent]]:
+            async def events() -> AsyncIterator[AgentEvent]:
+                yield TaskStarted(task_id="t", sequence=0, request_id=sent[0].request_id)
+                text = "Adds **/health**, which returns `HTTP 200`. \x1b[31m\u202e"
+                yield TaskCompleted(task_id="t", sequence=1, text=text)
+
+            yield events()
+
+        engine = SimpleNamespace(
+            runtime=SimpleNamespace(subscribe=subscribe, send=sent.append),
+            plans=SimpleNamespace(latest_for_task=AsyncMock(return_value=None)),
+        )
+        console = Console(record=True, width=200)
+        await planning.make_plan(
+            cast(Any, engine),
+            Terminal(console),
+            goal="Add a health check",
+            model=ModelRef(provider="p", model="m"),
+            workspace=tmp_path,
+        )
+        text = console.export_text()
+        assert "Adds /health, which returns HTTP 200." in text
+        assert "**" not in text
+        assert "\x1b" not in text
+        assert "\u202e" not in text
+
+
+class TestOldKeyFileNotice:
+    @pytest.fixture(autouse=True)
+    def keys_in_old_file(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(auth, "keys_in_old_file", lambda config: True)
+
+    @staticmethod
+    def said(**options: bool) -> bool:
+        console = Console(record=True, width=200)
+        auth.warn_about_old_file(Terminal(console), Config(), **options)
+        return auth.OLD_FILE_NOTICE in console.export_text()
+
+    def test_once_a_day(self) -> None:
+        assert self.said()
+        assert not self.said()
+        marker = data_dir() / "old-key-file-notice"
+        day_ago = time.time() - 24 * 60 * 60 - 1
+        os.utime(marker, (day_ago, day_ago))
+        assert self.said()
+        assert not self.said()
+
+    def test_always_when_asked(self) -> None:
+        assert self.said()
+        assert self.said(always=True)
+
+    def test_said_if_when_it_was_last_said_cant_be_noted(self) -> None:
+        data_dir().parent.mkdir(parents=True)
+        data_dir().write_text("not a directory")
+        assert self.said()
+        assert self.said()
+
+    def test_never_without_keys_in_the_file(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(auth, "keys_in_old_file", lambda config: False)
+        assert not self.said(always=True)
+
+
+class TestDecidingAgain:
+    @pytest.mark.parametrize(
+        ("status", "decision", "said"),
+        [
+            (PlanStatus.APPROVED, PlanStatus.APPROVED, "is already approved."),
+            (PlanStatus.IN_PROGRESS, PlanStatus.APPROVED, "is already approved, and is being"),
+            (PlanStatus.COMPLETED, PlanStatus.APPROVED, "was already approved, and has been"),
+            (PlanStatus.REJECTED, PlanStatus.REJECTED, "is already rejected."),
+        ],
+    )
+    def test_says_so_and_changes_nothing(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        status: PlanStatus,
+        decision: PlanStatus,
+        said: str,
+    ) -> None:
+        console = Console(record=True, width=200)
+        monkeypatch.setattr(main, "terminal", Terminal(console))
+        plan = make_plan(tmp_path).model_copy(update={"status": status})
+        assert main._already(plan, decision)
+        assert said in console.export_text()
+
+    @pytest.mark.parametrize(
+        ("status", "decision"),
+        [
+            (PlanStatus.DRAFT, PlanStatus.APPROVED),
+            (PlanStatus.APPROVED, PlanStatus.REJECTED),
+            (PlanStatus.REJECTED, PlanStatus.APPROVED),
+            (PlanStatus.CANCELLED, PlanStatus.APPROVED),
+        ],
+    )
+    def test_anything_else_is_left_to_the_store(
+        self, tmp_path: Path, status: PlanStatus, decision: PlanStatus
+    ) -> None:
+        plan = make_plan(tmp_path).model_copy(update={"status": status})
+        assert not main._already(plan, decision)

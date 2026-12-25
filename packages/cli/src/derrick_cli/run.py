@@ -9,6 +9,7 @@ from derrick_engine.contracts import (
     ContextShortened,
     ExecutionStatus,
     ModelCallFailed,
+    ModelCallWaiting,
     ModelRef,
     Permission,
     PermissionDecision,
@@ -27,7 +28,7 @@ from derrick_engine.host import Engine, UndoError
 from derrick_cli.auth import with_hint
 from derrick_cli.permission import summarize
 from derrick_cli.terminal import Terminal
-from derrick_cli.text import warn_if_secret
+from derrick_cli.text import trying_again, waiting, warn_if_secret
 
 
 @dataclass
@@ -134,7 +135,9 @@ def _report(event: AgentEvent, terminal: Terminal) -> None:
         case ToolExecutionFinished() if event.result.error:
             terminal.say(event.result.error, "yellow", indent=2)
         case ModelCallFailed() if event.will_retry:
-            terminal.say("The model's answer was unusable. Trying again…", "yellow")
+            terminal.say(trying_again(event), "yellow")
+        case ModelCallWaiting():
+            terminal.say(waiting(event), "yellow")
         case ContextShortened():
             terminal.say("The task is getting long, so Derrick summarized the start.", "dim")
         case _:
