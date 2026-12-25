@@ -39,6 +39,7 @@ from derrick_engine.contracts import (
     TaskFailed,
     TaskLimits,
     TaskOrigin,
+    TaskPurpose,
     TaskStarted,
     TaskStatus,
     TextDelta,
@@ -55,7 +56,14 @@ from derrick_engine.contracts import (
 from derrick_engine.providers import ModelRouter
 from derrick_engine.providers.errors import status_error
 from derrick_engine.runtime import AgentRuntime, CommandError
-from derrick_engine.runtime.run import EMPTY_FEEDBACK, INVALID_FEEDBACK
+from derrick_engine.runtime.run import (
+    EMPTY_FEEDBACK,
+    INVALID_FEEDBACK,
+    PLAN_AS_TEXT,
+    PLAN_FEEDBACK,
+    SUBMIT_PLAN,
+)
+from derrick_engine.tools.planning import SubmitPlan
 
 pytestmark = pytest.mark.anyio
 
@@ -623,6 +631,53 @@ class TestLimitsAndFailures:
     async def test_unknown_task(self, tmp_path: Path) -> None:
         with pytest.raises(CommandError, match="no such task"):
             Harness(tmp_path).runtime.send(CancelTask(task_id="x"))
+
+
+class TestPlanning:
+    """A planning model may write its plan as text, which isn't kept."""
+
+    async def plan(self, harness: Harness, tmp_path: Path) -> list[AgentEvent]:
+        return await harness.run("plan it", purpose=TaskPurpose.PLAN, workspace=tmp_path)
+
+    async def test_it_is_reminded_to_submit_it(self, tmp_path: Path) -> None:
+        harness = Harness(tmp_path, says("1. Do this"), calls(SUBMIT_PLAN), says("Saved it."))
+        events = await self.plan(harness, tmp_path)
+        assert harness.tools.ran == [SUBMIT_PLAN]
+        (failed,) = [e for e in events if isinstance(e, ModelCallFailed)]
+        assert (failed.message, failed.will_retry) == (PLAN_AS_TEXT, True)
+        assert failed.kind is ProviderErrorKind.INVALID_RESPONSE
+        assert harness.model.requests[1].messages[-1] == UserMessage(content=PLAN_FEEDBACK)
+        assert isinstance(events[-1], TaskCompleted)
+        assert events[-1].text == "Saved it."
+
+    async def test_only_once(self, tmp_path: Path) -> None:
+        harness = Harness(tmp_path, says("1. Do this"), says("1. Do this, again"))
+        events = await self.plan(harness, tmp_path)
+        assert isinstance(events[-1], TaskCompleted)
+        assert len(harness.model.requests) == 2
+
+    async def test_not_once_it_has_submitted_one(self, tmp_path: Path) -> None:
+        """Even if it was rejected, the model may explain why it can't be saved."""
+        harness = Harness(tmp_path, calls(SUBMIT_PLAN), says("It can't be saved, because…"))
+        events = await self.plan(harness, tmp_path)
+        assert not [e for e in events if isinstance(e, ModelCallFailed)]
+        assert len(harness.model.requests) == 2
+
+    async def test_not_in_other_tasks(self, tmp_path: Path) -> None:
+        harness = Harness(tmp_path, says("Hello"))
+        events = await harness.run()
+        assert not [e for e in events if isinstance(e, ModelCallFailed)]
+
+    async def test_not_on_the_last_call(self, tmp_path: Path) -> None:
+        harness = Harness(tmp_path, calls("ok"), says("1. Do this"))
+        events = await harness.run(
+            "plan it", purpose=TaskPurpose.PLAN, workspace=tmp_path, limits={"max_iterations": 2}
+        )
+        assert isinstance(events[-1], TaskCompleted)
+        assert len(harness.model.requests) == 2
+
+    def test_the_tool_is_named_rightly(self) -> None:
+        assert SubmitPlan.name == SUBMIT_PLAN
 
 
 class TestTrust:
