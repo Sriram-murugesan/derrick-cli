@@ -5,6 +5,15 @@ Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic
 Versioning](https://semver.org/). `derrick-cli` and `derrick-engine` are released together, with the
 same version.
 
+## Unreleased
+
+### Fixed
+
+- A model whose free-tier limit on output per minute is smaller than one answer, such as Qwen on
+  Groq, made Derrick wait and retry for about a minute, then say "Wait a little, then try again",
+  which could never work. It now stops at once and says to choose another model. A 429 "Request
+  too large" for input now shortens the conversation, like a 413.
+
 ## 1.0.0rc3 - 2026-12-23
 
 The third release candidate. It fixes what the first runs of plans with real models found: planning
