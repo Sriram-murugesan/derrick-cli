@@ -5,6 +5,13 @@ Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic
 Versioning](https://semver.org/). `derrick-cli` and `derrick-engine` are released together, with the
 same version.
 
+## Unreleased
+
+### Fixed
+
+- `/undo` after a fix and a test run undid the test run instead of the fix. It now passes over a
+  change that only filled caches such as `__pycache__` and `.pytest_cache`.
+
 ## 1.0.0rc3 - 2026-12-23
 
 The third release candidate. It fixes what the first runs of plans with real models found: planning
