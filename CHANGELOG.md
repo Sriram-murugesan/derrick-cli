@@ -9,6 +9,10 @@ same version.
 
 ### Fixed
 
+- When a model's tool call couldn't be parsed, Groq says so, and Derrick tries again, telling the
+  model what was wrong. Through OpenRouter, the same mistake arrives as a plain HTTP 400, which
+  Derrick took for a mistake in its own request: the task ended with "Upstream error from Groq:
+  Parsing failed". It is now recognised and tried again, as it is from Groq itself.
 - `/undo` after a fix and a test run undid the test run instead of the fix. It now passes over a
   change that only filled caches such as `__pycache__` and `.pytest_cache`.
 

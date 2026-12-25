@@ -1,8 +1,9 @@
 """Providers with an OpenAI-style chat completions API."""
 
 import json
+import re
 from collections.abc import AsyncGenerator, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any
 from uuid import uuid4
 
@@ -30,6 +31,15 @@ from derrick_engine.contracts import (
 )
 from derrick_engine.providers.errors import clean, status_error
 from derrick_engine.providers.history import sendable_arguments, sendable_name
+
+# What Groq says when the model's own output can't be used, such as a tool call that isn't valid
+# JSON. OpenRouter passes it on as a plain HTTP 400, with Groq's body in `metadata.raw`.
+_MISTAKE_CODES = frozenset({"tool_use_failed", "json_validate_failed"})
+_MISTAKE_MESSAGE = re.compile(
+    r"failed_generation|model generated output that could not be parsed"
+    r"|failed to parse tool call",
+    re.IGNORECASE,
+)
 
 
 class OpenAICompatibleProvider:
@@ -185,7 +195,7 @@ class OpenAICompatibleProvider:
         error = body if isinstance(body, dict) else {}
         code, message = error.get("code"), error.get("message")
         secret = self._key.get_secret_value() if self._key else None
-        if code in ("tool_use_failed", "json_validate_failed"):  # Groq: the model's mistake
+        if _is_model_mistake(status, code, message, error.get("metadata")):
             return ProviderError(
                 ProviderErrorKind.INVALID_RESPONSE,
                 f"{self._name}: {clean(message, secret) or 'invalid output'}",
@@ -198,6 +208,31 @@ class OpenAICompatibleProvider:
             ProviderErrorKind.UNAVAILABLE,
             f"{self._name}: {clean(message, secret) or 'the response failed'}",
         )
+
+
+def _is_model_mistake(status: int | None, code: object, message: object, metadata: object) -> bool:
+    """Whether an error is the model's mistake, so worth trying again, rather than the request's.
+
+    Groq says so with a code. Through OpenRouter, that code may be in the provider's own body,
+    `metadata.raw`, or lost, leaving only Groq's message.
+    """
+    if code in _MISTAKE_CODES:
+        return True
+    if status is None and isinstance(code, int):
+        status = code  # an error in the middle of a stream
+    # Only a refused request can be the model's mistake: never a rate limit or a bad key.
+    if status not in (None, 400, 422):
+        return False
+    raw = metadata.get("raw") if isinstance(metadata, dict) else None
+    if isinstance(raw, str):
+        with suppress(ValueError):
+            raw = json.loads(raw)
+    if isinstance(raw, dict):
+        inner = raw.get("error", raw)
+        if isinstance(inner, dict) and inner.get("code") in _MISTAKE_CODES:
+            return True
+    texts = (message, raw if isinstance(raw, str) else None)
+    return any(isinstance(text, str) and _MISTAKE_MESSAGE.search(text) for text in texts)
 
 
 def _encode(message: Message) -> dict[str, Any]:
