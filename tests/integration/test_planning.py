@@ -256,8 +256,9 @@ async def test_project_text_never_becomes_instructions(tmp_path: Path, sandbox: 
     async with world(dialect, tmp_path, sandbox) as w:
         w.answer(dialect.call("inspect_repository", {}), dialect.text("Done."))
         await w.run()
-        first, second = w.sent()
-        for body in (first, second):
+        sent = w.sent()
+        second = sent[1]  # after it, the model is reminded to submit a plan
+        for body in sent:
             assert INJECTION not in _system(body)
         tool_messages = [m for m in second["messages"] if m["role"] == "tool"]
         (shown,) = tool_messages

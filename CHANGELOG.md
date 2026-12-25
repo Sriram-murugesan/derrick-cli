@@ -5,6 +5,14 @@ Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic
 Versioning](https://semver.org/). `derrick-cli` and `derrick-engine` are released together, with the
 same version.
 
+## Unreleased
+
+### Fixed
+
+- `derrick plan` gave up with "no plan was kept" when the model wrote its plan as text instead of
+  submitting it, as Groq's `gpt-oss-20b` sometimes does. The model is now reminded once to submit
+  it.
+
 ## 1.0.0rc3 - 2026-12-23
 
 The third release candidate. It fixes what the first runs of plans with real models found: planning
