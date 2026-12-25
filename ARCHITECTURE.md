@@ -112,7 +112,8 @@ It gets the planning instructions, and may only look: every tool that needs anyt
 1. The model calls `inspect_repository`, which returns a bounded summary of the project. Text from
    the project is quoted as data.
 2. It reads what it needs and proposes a plan with `submit_plan`, the only way to propose one. A
-   model that can't call tools can't plan.
+   model that can't call tools can't plan. A plan written as text isn't kept: if the model answers
+   in text without having called `submit_plan`, the runtime tells it so once, and it tries again.
 3. `submit_plan` looks at the project again, then checks the plan against what it finds, without a
    model. If there are problems, nothing is saved and the model is told all of them. After three
    such plans in a task, no more are accepted.

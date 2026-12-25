@@ -15,6 +15,9 @@ same version.
   Parsing failed". It is now recognised and tried again, as it is from Groq itself.
 - `/undo` after a fix and a test run undid the test run instead of the fix. It now passes over a
   change that only filled caches such as `__pycache__` and `.pytest_cache`.
+- `derrick plan` gave up with "no plan was kept" when the model wrote its plan as text instead of
+  submitting it, as Groq's `gpt-oss-20b` sometimes does. The model is now reminded once to submit
+  it.
 
 ## 1.0.0rc3 - 2026-12-23
 
