@@ -339,7 +339,9 @@ Contents no longer needed are removed after a day.
 
 **Undoing** is done by `execution`, when an interface asks. It isn't a tool, so a model can't. It:
 
-1. finds the workspace's latest checkpoint that would change something, from any conversation;
+1. finds the workspace's latest checkpoint that would change something, from any conversation. One
+   that changed only caches (`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`), as running
+   the tests does, is passed over, so that undoing after "fix it and run the tests" undoes the fix;
 2. compares each file with how the operation left it. Any difference is a conflict;
 3. shows the user, who decides. Conflicts are left alone unless the user agrees to lose the later change;
 4. records the decision in the audit log. If that fails, it stops;
@@ -404,6 +406,7 @@ Config can correct any of these for a model. Adapters turn every failure into a
 | Context too long | 413, or a message saying so | The runtime shortens the conversation |
 | Timeout, unavailable | 408, 5xx, connection failures including TLS | Yes |
 | Invalid request or response | Other 4xx, unreadable responses | Responses: by the runtime |
+| Model mistake | Groq's `tool_use_failed` or `json_validate_failed`, also when OpenRouter passes them on as a 400, inside `metadata.raw` or only in Groq's message (`failed_generation`, "could not be parsed") | By the runtime, telling the model what was wrong |
 
 `TaskFailed` carries the kind, so interfaces can say what to do about it.
 
