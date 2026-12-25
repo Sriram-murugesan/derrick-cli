@@ -5,6 +5,15 @@ Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic
 Versioning](https://semver.org/). `derrick-cli` and `derrick-engine` are released together, with the
 same version.
 
+## Unreleased
+
+### Fixed
+
+- When a model's tool call couldn't be parsed, Groq says so, and Derrick tries again, telling the
+  model what was wrong. Through OpenRouter, the same mistake arrives as a plain HTTP 400, which
+  Derrick took for a mistake in its own request: the task ended with "Upstream error from Groq:
+  Parsing failed". It is now recognised and tried again, as it is from Groq itself.
+
 ## 1.0.0rc3 - 2026-12-23
 
 The third release candidate. It fixes what the first runs of plans with real models found: planning

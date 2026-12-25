@@ -403,6 +403,7 @@ Config can correct any of these for a model. Adapters turn every failure into a
 | Context too long | 413, or a message saying so | The runtime shortens the conversation |
 | Timeout, unavailable | 408, 5xx, connection failures including TLS | Yes |
 | Invalid request or response | Other 4xx, unreadable responses | Responses: by the runtime |
+| Model mistake | Groq's `tool_use_failed` or `json_validate_failed`, also when OpenRouter passes them on as a 400, inside `metadata.raw` or only in Groq's message (`failed_generation`, "could not be parsed") | By the runtime, telling the model what was wrong |
 
 `TaskFailed` carries the kind, so interfaces can say what to do about it.
 
