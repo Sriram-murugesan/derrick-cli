@@ -36,6 +36,15 @@ _TOO_LONG = re.compile(
     re.IGNORECASE,
 )
 
+# A request that is by itself over a limit per minute, which waiting can't fix. Groq and OpenAI
+# send it as a 429 or a 413. Too much input can be cut down; too much expected output can't.
+_REQUEST_TOO_LARGE = re.compile(r"request too large", re.IGNORECASE)
+_OUTPUT_LIMIT = re.compile(r"output tokens per min|\bOTPM\b", re.IGNORECASE)
+_OUTPUT_TOO_LARGE = (
+    "One answer from this model may need more output than its limit per minute allows, so "
+    "waiting won't help. Choose another model: derrick models use PROVIDER/MODEL"
+)
+
 
 def status_error(
     provider: str,
@@ -51,8 +60,18 @@ def status_error(
     """
     text = detail if isinstance(detail, str) else ""
     wait = parse_retry_after(retry_after)
+    advice = ""
+    too_large = status in (HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+    too_large = too_large and bool(_REQUEST_TOO_LARGE.search(text))
     if status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
         kind = ProviderErrorKind.AUTHENTICATION
+    elif too_large and _OUTPUT_LIMIT.search(text):
+        kind = ProviderErrorKind.INVALID_REQUEST
+        advice = _OUTPUT_TOO_LARGE
+        wait = None
+    elif too_large:
+        kind = ProviderErrorKind.CONTEXT_TOO_LONG
+        wait = None
     elif status == HTTPStatus.PAYMENT_REQUIRED or (
         status == HTTPStatus.TOO_MANY_REQUESTS and _is_used_up(text)
     ):
@@ -81,6 +100,8 @@ def status_error(
     # Providers tend to repeat part of a rejected key, which `clean` cannot recognize.
     if status != HTTPStatus.UNAUTHORIZED and (text := clean(detail, secret)):
         message += f": {text}"
+    if advice:
+        message = f"{message.removesuffix('.')}. {advice}"
     return ProviderError(kind, message, retry_after_seconds=wait)
 
 

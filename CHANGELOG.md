@@ -18,6 +18,10 @@ same version.
 - `derrick plan` gave up with "no plan was kept" when the model wrote its plan as text instead of
   submitting it, as Groq's `gpt-oss-20b` sometimes does. The model is now reminded once to submit
   it.
+- A model whose free-tier limit on output per minute is smaller than one answer, such as Qwen on
+  Groq, made Derrick wait and retry for about a minute, then say "Wait a little, then try again",
+  which could never work. It now stops at once and says to choose another model. A 429 "Request
+  too large" for input now shortens the conversation, like a 413.
 
 ## 1.0.0rc3 - 2026-12-24
 
