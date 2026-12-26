@@ -23,7 +23,7 @@ same version.
   which could never work. It now stops at once and says to choose another model. A 429 "Request
   too large" for input now shortens the conversation, like a 413.
 
-## 1.0.0rc3 - 2026-12-23
+## 1.0.0rc3 - 2026-12-24
 
 The third release candidate. It fixes what the first runs of plans with real models found: planning
 on Groq's free tier, the sandbox being blocked on Ubuntu 24.04 and later, account identifiers in
@@ -85,7 +85,7 @@ provider errors, and how plans and commands explain themselves.
 - The warning before a command is shown for every command, as Derrick doesn't guess what a command
   does.
 
-## 1.0.0rc2 - 2026-12-20
+## 1.0.0rc2 - 2026-12-21
 
 The second release candidate. It adds plans: Derrick proposes a plan for a change, you approve it,
 and Derrick carries it out a step at a time while you decide after each step.
