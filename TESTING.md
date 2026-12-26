@@ -177,9 +177,10 @@ without permission is never run whatever the model does, and that no key is save
 
 ## Not tested automatically
 
-- **Windows through WSL2.** No CI runner offers WSL2. Before a release, on a Windows machine with
-  WSL2: install as [the guide](docs/installation.md) says, then run `derrick doctor`, a chat that
-  edits a file and runs a command, `/undo`, and `derrick run` with an environment variable key.
+- **Windows through WSL2.** CI doesn't run on it. The whole suite passed for 1.0.0rc4 in Ubuntu 24.04
+  on WSL 3.0, on GitHub's `windows-2025` runner, which offers WSL2. A chat with a real model there
+  hasn't been tried. With projects and Derrick's data under `/mnt/c`, 10 of the 142 undo and code
+  tool tests fail, mostly as Windows drives ignore Linux permissions.
 - **Linux on ARM64**, and distributions other than Ubuntu.
 - **A real keychain.** Tests use a fake one, so that they never touch the developer's. The real
   one is checked by hand with `derrick auth login` and `derrick auth status`.

@@ -33,7 +33,7 @@ two packages, always released together with the same version:
 ## Working notes
 
 - Reports: ≤15 lines unless asked; tables over prose.
-- State: latest release 1.0.0rc4; real-model findings tracked in ~/derrick-demo-recordings/findings.md (local).
+- State: latest release 1.0.0; real-model findings tracked in ~/derrick-demo-recordings/findings.md (local).
 
 ## Finding your way
 

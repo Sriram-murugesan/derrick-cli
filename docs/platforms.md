@@ -4,7 +4,7 @@
 |---|---|
 | Linux, x86-64 | Supported. Tested on Ubuntu 24.04 |
 | Linux, ARM64 | Expected to work, not yet tested |
-| Windows, through WSL2 | Expected to work, not yet tested on a real WSL2 system |
+| Windows, through WSL2 | Supported. Tested on Ubuntu 24.04 with WSL 3.0 |
 | Windows, directly | Not supported yet. `derrick` stops and says to use WSL2 |
 | macOS | Not supported yet. `derrick` stops and says so |
 
@@ -54,7 +54,8 @@ so it limits each of the command's processes instead. `derrick doctor` warns abo
 the [Linux installation](installation.md) inside it.
 
 - Keep your projects inside Linux, such as in `~/projects`, not under `/mnt/c`. Files there are much
-  faster, and behave as Derrick expects.
+  faster, and behave as Derrick expects. Under `/mnt/c`, Windows ignores Linux file permissions by
+  default, so undo can't notice or restore a change to them, and some commands behave differently.
 - WSL2 usually has no keychain, so give API keys in environment variables: see
   [installation](installation.md#api-keys).
 

@@ -22,7 +22,7 @@ limitations in more detail.
 ## Platforms
 
 - **Linux only**, including Windows through WSL2. Not macOS or native Windows.
-- **WSL2 and ARM64 haven't been tested** on real systems yet.
+- **ARM64 hasn't been tested** on a real system yet.
 - **No sandbox, no commands.** Without a working bubblewrap, Derrick can't run commands, search or
   use Git.
 

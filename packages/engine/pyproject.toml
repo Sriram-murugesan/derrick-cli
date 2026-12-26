@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "derrick-engine"
-version = "1.0.0rc4"
+version = "1.0.0"
 description = "Model-independent AI agent runtime"
 readme = "README.md"
 license = "Apache-2.0"
@@ -12,7 +12,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.12"
 keywords = ["ai", "agent", "coding-assistant", "llm", "cli"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
