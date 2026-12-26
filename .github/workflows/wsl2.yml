@@ -1,0 +1,129 @@
+name: WSL2
+
+# Tries Derrick in Ubuntu 24.04 on a real WSL2, on the branch test/wsl2 only.
+# It uses no secrets and publishes nothing.
+
+on:
+  push:
+    branches: [test/wsl2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wsl2
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash # Git Bash, on Windows; each script is sent into WSL2
+
+env:
+  MSYS_NO_PATHCONV: "1"
+  WSL_UTF8: "1"
+  AS_ROOT: wsl.exe -d Ubuntu-24.04 -u root --cd / -- bash -eo pipefail -s
+  AS_USER: wsl.exe -d Ubuntu-24.04 -u dev --cd /home/dev -- bash -leo pipefail -s
+
+jobs:
+  wsl2:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: user # what a user does, with rc4 from PyPI
+          - part: unit
+            tests: tests/unit
+          - part: integration
+            tests: tests/integration
+          - part: e2e-commands
+            tests: tests/e2e/test_commands.py
+          - part: e2e-rest
+            tests: tests/e2e/test_chat.py tests/e2e/test_package.py tests/e2e/test_plans_cli.py tests/e2e/test_workflows.py
+    name: ${{ matrix.part }}
+    steps:
+      - name: Install Ubuntu 24.04 on WSL2
+        timeout-minutes: 15
+        run: |
+          wsl.exe --version
+          wsl.exe --set-default-version 2
+          wsl.exe --install -d Ubuntu-24.04 --no-launch
+          wsl.exe -l -v
+          tr -d '\r' <<'EOF' | $AS_ROOT
+          uname -a
+          grep -q WSL2 /proc/version || uname -r | grep -qi wsl2
+          useradd -m -s /bin/bash dev
+          apt-get update -q
+          apt-get install -qy bubblewrap git curl ca-certificates
+          loginctl enable-linger dev || echo "no linger"
+          echo "init: $(ps -p 1 -o comm=)"
+          EOF
+      - name: Install uv and Derrick as the guide says
+        run: |
+          tr -d '\r' <<'EOF' | $AS_USER
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          uv tool install derrick-cli==1.0.0rc4
+          derrick --version | grep -xF "derrick 1.0.0rc4"
+          EOF
+      - name: Is the sandbox blocked before the AppArmor profile?
+        run: |
+          tr -d '\r' <<'EOF' | $AS_USER
+          echo "restrict_unprivileged_userns: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>&1 || true)"
+          echo "AppArmor enabled: $(cat /sys/module/apparmor/parameters/enabled 2>&1 || true)"
+          export PATH="$HOME/.local/bin:$PATH" XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          derrick doctor || true # no model is chosen, so it reports a problem
+          if bwrap --ro-bind / / --unshare-all true; then echo "RESULT: bubblewrap works without a profile"
+          else echo "RESULT: bubblewrap is blocked without a profile"; fi
+          EOF
+      - name: If it is blocked, add the profile from docs/platforms.md
+        run: |
+          tr -d '\r' <<'EOF' | $AS_ROOT
+          if su dev -c "bwrap --ro-bind / / --unshare-all true"; then echo "not needed"; exit 0; fi
+          cat > /etc/apparmor.d/bwrap <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+
+            include if exists <local/bwrap>
+          }
+          PROFILE
+          apparmor_parser -r /etc/apparmor.d/bwrap
+          su dev -c "bwrap --ro-bind / / --unshare-all true"
+          EOF
+      - name: Doctor and keys
+        if: matrix.part == 'user'
+        run: |
+          tr -d '\r' <<'EOF' | $AS_USER
+          export PATH="$HOME/.local/bin:$PATH" XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          derrick doctor | tee doctor.txt || true
+          grep -F "The sandbox works" doctor.txt
+          GROQ_API_KEY=not-a-real-key derrick auth status
+          EOF
+      - name: Get the same version's tests
+        run: |
+          tr -d '\r' <<'EOF' | $AS_USER
+          export PATH="$HOME/.local/bin:$PATH"
+          git clone -q --branch v1.0.0rc4 https://github.com/Sriram-murugesan/derrick-cli.git derrick
+          cd derrick && uv sync -q --locked --python 3.12
+          EOF
+      - name: Run the tests
+        if: matrix.tests
+        run: |
+          { echo "TESTS='${{ matrix.tests }}'"; cat <<'EOF'
+          export PATH="$HOME/.local/bin:$PATH" XDG_RUNTIME_DIR="/run/user/$(id -u)" CI=true
+          cd derrick && uv run pytest -q -ra --durations=5 $TESTS </dev/null
+          EOF
+          } | tr -d '\r' | $AS_USER
+      - name: Projects under /mnt/c (slow; for information)
+        if: matrix.part == 'user'
+        continue-on-error: true
+        run: |
+          tr -d '\r' <<'EOF' | $AS_USER
+          export PATH="$HOME/.local/bin:$PATH" XDG_RUNTIME_DIR="/run/user/$(id -u)" CI=true
+          mkdir -p /mnt/c/Temp && cd derrick
+          uv run pytest -q -ra --basetemp=/mnt/c/Temp/derrick tests/integration/test_undo.py tests/integration/test_code_tools.py </dev/null
+          EOF
