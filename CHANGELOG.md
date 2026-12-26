@@ -5,7 +5,7 @@ Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic
 Versioning](https://semver.org/). `derrick-cli` and `derrick-engine` are released together, with the
 same version.
 
-## 1.0.0 - Unreleased
+## 1.0.0 - 2026-12-26
 
 The first stable release. It is 1.0.0rc4, now marked as stable; the sections below, from 1.0.0rc1
 on, list what it contains.
