@@ -344,6 +344,20 @@ class TestErrors:
         assert str(status_error("p", 401, "Incorrect key sk-...abc")) == "p: HTTP 401"
 
 
+# Real messages, with the organization replaced.
+OPENAI_REQUEST_TOO_LARGE = (
+    "Request too large for gpt-4o in organization org-test on tokens per min (TPM): Limit 30000, "
+    "Requested 41257. The input or output tokens must be reduced in order to run successfully."
+)
+GROQ_OUTPUT_TOO_LARGE = (
+    "Request too large for model `qwen/qwen3.8-27b` in organization `org_test` service tier "
+    "`on_demand` on output tokens per minute (OTPM): Limit 1000, Requested 1172. The request's "
+    "expected output tokens exceed the enforced limit; reduce max_tokens (or the request's "
+    "expected output) and try again. Need more tokens? Upgrade to Dev Tier today at "
+    "https://console.groq.com/settings/billing"
+)
+
+
 @pytest.mark.parametrize(
     ("status", "detail", "too_long"),
     [
@@ -355,11 +369,24 @@ class TestErrors:
         (400, "invalid model", False),
         (400, {"odd": 1}, False),
         (429, "too many tokens per minute", False),
+        # A request over a limit per minute by itself: waiting won't help, a shorter one may.
+        (429, OPENAI_REQUEST_TOO_LARGE, True),
+        (429, GROQ_OUTPUT_TOO_LARGE, False),
     ],
 )
 def test_too_long(status: int, detail: object, too_long: bool) -> None:
     kind = status_error("p", status, detail).kind
     assert (kind is ProviderErrorKind.CONTEXT_TOO_LONG) is too_long
+
+
+@pytest.mark.parametrize("status", [413, 429])
+def test_too_much_output_for_the_limit_is_not_waited_for(status: int) -> None:
+    error = status_error("groq", status, GROQ_OUTPUT_TOO_LARGE, retry_after="2")
+    assert error.kind is ProviderErrorKind.INVALID_REQUEST
+    assert error.retry_after_seconds is None
+    assert str(error).endswith(
+        "so waiting won't help. Choose another model: derrick models use PROVIDER/MODEL"
+    )
 
 
 # Real messages, with the organization replaced. A limit per minute ends with a link to Groq's
@@ -478,6 +505,14 @@ class TestRateLimitOrQuota:
         with pytest.raises(ProviderError) as caught:
             await harness.run()
         assert caught.value.kind is ProviderErrorKind.QUOTA_EXHAUSTED
+        assert harness.provider.calls == 1
+        assert harness.delays == []
+
+    async def test_a_request_too_large_for_the_output_limit_is_not_retried(self) -> None:
+        harness = Harness([status_error("groq", 429, GROQ_OUTPUT_TOO_LARGE)], [DONE])
+        with pytest.raises(ProviderError) as caught:
+            await harness.run()
+        assert caught.value.kind is ProviderErrorKind.INVALID_REQUEST
         assert harness.provider.calls == 1
         assert harness.delays == []
 

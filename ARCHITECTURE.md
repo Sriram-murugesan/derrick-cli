@@ -403,9 +403,9 @@ Config can correct any of these for a model. Adapters turn every failure into a
 | Quota used up | 402, or 429 whose message mentions a daily limit, or quota, credits or billing outside a link, but no limit per minute or second | No |
 | Rate limited | Other 429s | Yes. If `Retry-After` or the message's "try again in…" says how long, for the longer of the two, at least 1s, if that's within `max_delay_seconds`. Those waits don't use up attempts: one call may wait up to `max_rate_limit_wait_seconds` for them in all. Otherwise waiting longer each time |
 | Model not found | 404 or 400 whose message says the model doesn't exist | No |
-| Context too long | 413, or a message saying so | The runtime shortens the conversation |
+| Context too long | 413, a 429 "Request too large" (one request over a limit per minute), or a message saying so | The runtime shortens the conversation |
 | Timeout, unavailable | 408, 5xx, connection failures including TLS | Yes |
-| Invalid request or response | Other 4xx, unreadable responses | Responses: by the runtime |
+| Invalid request or response | Other 4xx, unreadable responses, and a "Request too large" for a limit on output per minute, which says to choose another model | Responses: by the runtime |
 | Model mistake | Groq's `tool_use_failed` or `json_validate_failed`, also when OpenRouter passes them on as a 400, inside `metadata.raw` or only in Groq's message (`failed_generation`, "could not be parsed") | By the runtime, telling the model what was wrong |
 
 `TaskFailed` carries the kind, so interfaces can say what to do about it.
