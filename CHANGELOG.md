@@ -5,7 +5,10 @@ Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic
 Versioning](https://semver.org/). `derrick-cli` and `derrick-engine` are released together, with the
 same version.
 
-## Unreleased
+## 1.0.0rc4 - 2026-12-26
+
+The fourth release candidate. It fixes what trying rc3 with free models found: mistakes and limits
+that providers report in different ways, plans written as text, and `/undo` after a test run.
 
 ### Fixed
 
