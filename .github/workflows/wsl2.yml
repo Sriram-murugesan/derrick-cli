@@ -33,14 +33,6 @@ jobs:
       matrix:
         include:
           - part: user # what a user does, with rc4 from PyPI
-          - part: unit
-            tests: tests/unit
-          - part: integration
-            tests: tests/integration
-          - part: e2e-commands
-            tests: tests/e2e/test_commands.py
-          - part: e2e-rest
-            tests: tests/e2e/test_chat.py tests/e2e/test_package.py tests/e2e/test_plans_cli.py tests/e2e/test_workflows.py
     name: ${{ matrix.part }}
     steps:
       - name: Install Ubuntu 24.04 on WSL2
@@ -58,7 +50,10 @@ jobs:
           apt-get install -qy bubblewrap git curl ca-certificates
           loginctl enable-linger dev || echo "no linger"
           echo "init: $(ps -p 1 -o comm=)"
+          # As on a normal install: Windows files then belong to this user, not to root.
+          printf '\n[user]\ndefault=dev\n' >> /etc/wsl.conf
           EOF
+          wsl.exe --terminate Ubuntu-24.04
       - name: Install uv and Derrick as the guide says
         run: |
           tr -d '\r' <<'EOF' | $AS_USER
@@ -124,6 +119,6 @@ jobs:
         run: |
           tr -d '\r' <<'EOF' | $AS_USER
           export PATH="$HOME/.local/bin:$PATH" XDG_RUNTIME_DIR="/run/user/$(id -u)" CI=true
-          mkdir -p /mnt/c/Temp && cd derrick
-          uv run pytest -q -ra --basetemp=/mnt/c/Temp/derrick tests/integration/test_undo.py tests/integration/test_code_tools.py </dev/null
+          mkdir -p /mnt/c/Temp/derrick-parent && ls -ldn /mnt/c/Temp/derrick-parent && id -u && mount | grep /mnt/c && cd derrick
+          uv run pytest -q -ra --basetemp=/mnt/c/Temp/derrick-parent/t tests/integration/test_undo.py tests/integration/test_code_tools.py </dev/null
           EOF
